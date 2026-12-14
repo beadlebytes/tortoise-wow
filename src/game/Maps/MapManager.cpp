@@ -36,6 +36,9 @@
 #include "MoveMap.h"
 #include "ChannelBroadcaster.h"
 #include "PerformanceMonitor.h"
+#include "Config/Config.h"
+#include <algorithm>
+#include <chrono>
 
 typedef MaNGOS::ClassLevelLockable<MapManager, std::recursive_mutex> MapManagerLock;
 INSTANTIATE_SINGLETON_2(MapManager, MapManagerLock);
@@ -332,16 +335,58 @@ void MapManager::CreateNewInstancesForPlayersSync()
 	}
 }
 
+// DIAGNOSTIC (branch diag/core-tick-profile, not for merging). With
+// Diag.CoreProfile.IntervalSec > 0 MapManager::Update adds up how long each of
+// its parts took and writes one "COREPROF mapmgr" line to perf.log per
+// interval. "run" is the time both continents and the instance maps were
+// updating; the rest runs alone on the world thread. Only the world thread
+// calls this function, so the counters need no lock.
+namespace
+{
+    enum MapMgrProfileSection { MMP_TELEPORTS1, MMP_SETUP, MMP_RUN, MMP_SWITCH, MMP_NEWINST, MMP_TELEPORTS2, MMP_CLEANUP, MMP_COUNT };
+
+    struct MapMgrProfile
+    {
+        uint64 us[MMP_COUNT] = {};
+        uint64 maxUs = 0;
+        uint32 updates = 0;
+        uint32 instancePasses = 0;
+        uint32 instanceMaps = 0;
+        std::chrono::steady_clock::time_point windowStart = std::chrono::steady_clock::now();
+    };
+
+    MapMgrProfile g_mapMgrProfile;
+
+    uint32 MapMgrProfileIntervalMs()
+    {
+        static uint32 const ms = uint32(std::max(0, sConfig.GetIntDefault("Diag.CoreProfile.IntervalSec", 0))) * 1000;
+        return ms;
+    }
+}
+
 void MapManager::Update(uint32 diff)
 {
     i_timer.Update(diff);
     if (!i_timer.Passed())
         return;
 
+    bool const diagProf = MapMgrProfileIntervalMs() != 0;
+    std::chrono::steady_clock::time_point const diagProfStart = diagProf ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+    std::chrono::steady_clock::time_point diagProfLast = diagProfStart;
+    auto diagProfMark = [&](MapMgrProfileSection section)
+    {
+        if (!diagProf)
+            return;
+        std::chrono::steady_clock::time_point const now = std::chrono::steady_clock::now();
+        g_mapMgrProfile.us[section] += uint64(std::chrono::duration_cast<std::chrono::microseconds>(now - diagProfLast).count());
+        diagProfLast = now;
+    };
+
     XScopeStatTimer ScopeStatTimer{sPerfMonitor.MapManager};
     // Execute any teleports scheduled in the main thread prior to map update
     // eg. area triggers, world port acks
     ExecuteDelayedPlayerTeleports();
+    diagProfMark(MMP_TELEPORTS1);
 
     uint32 mapsDiff = (uint32)i_timer.GetCurrent();
     asyncMapUpdating = true;
@@ -390,12 +435,17 @@ void MapManager::Update(uint32 diff)
         m_continentThreads.reset(new ThreadPool(continentsUpdaters.size(), "ContinentUpdate"));
         m_continentThreads->start<>();
     }
+    diagProfMark(MMP_SETUP);
+    if (diagProf)
+        g_mapMgrProfile.instanceMaps += uint32(instancesUpdaters.size());
     std::future<void> continents = m_continentThreads->processWorkload(std::move(continentsUpdaters),
                                                                        ThreadPool::Callable());
 
     std::chrono::high_resolution_clock::time_point start;
     do {
         start = std::chrono::high_resolution_clock::now();
+        if (diagProf)
+            ++g_mapMgrProfile.instancePasses;
         std::future<void> f = m_threads->processWorkload(instancesUpdaters,
                                                          ThreadPool::Callable());
 
@@ -408,15 +458,19 @@ void MapManager::Update(uint32 diff)
 
     if (continents.valid())
         continents.wait();
+    diagProfMark(MMP_RUN);
 
     sWorld.GetChannelBroadcaster()->DisableSendingMessages();
     SwitchPlayersInstances();
     asyncMapUpdating = false;
+    diagProfMark(MMP_SWITCH);
 
     CreateNewInstancesForPlayersSync();
+    diagProfMark(MMP_NEWINST);
 
     // Execute far teleports after all map updates have finished
     ExecuteDelayedPlayerTeleports();
+    diagProfMark(MMP_TELEPORTS2);
 
     MapMapType::iterator crashedMapsIter = i_maps.begin();
     while (crashedMapsIter != i_maps.end())
@@ -454,6 +508,29 @@ void MapManager::Update(uint32 diff)
     }
 
     i_timer.SetCurrent(0);
+
+    if (diagProf)
+    {
+        diagProfMark(MMP_CLEANUP);
+        MapMgrProfile& prof = g_mapMgrProfile;
+        uint64 const totalUs = uint64(std::chrono::duration_cast<std::chrono::microseconds>(diagProfLast - diagProfStart).count());
+        prof.maxUs = std::max(prof.maxUs, totalUs);
+        ++prof.updates;
+        uint32 const windowMs = uint32(std::chrono::duration_cast<std::chrono::milliseconds>(diagProfLast - prof.windowStart).count());
+        if (windowMs >= MapMgrProfileIntervalMs())
+        {
+            double const n = double(prof.updates) * 1000.0;
+            uint64 sumUs = 0;
+            for (uint64 const sectionUs : prof.us)
+                sumUs += sectionUs;
+            sLog.out(LOG_PERFORMANCE, "COREPROF mapmgr: %u updates in %.1f s, %u maps | avg %.2f ms, max %.1f ms | teleports1 %.2f | setup %.2f | run %.2f | switch %.2f | newinst %.2f | teleports2 %.2f | cleanup %.2f | %.1f instance maps and %.2f instance passes per update",
+                prof.updates, windowMs / 1000.0, uint32(i_maps.size()), sumUs / n, prof.maxUs / 1000.0,
+                prof.us[MMP_TELEPORTS1] / n, prof.us[MMP_SETUP] / n, prof.us[MMP_RUN] / n, prof.us[MMP_SWITCH] / n,
+                prof.us[MMP_NEWINST] / n, prof.us[MMP_TELEPORTS2] / n, prof.us[MMP_CLEANUP] / n,
+                double(prof.instanceMaps) / prof.updates, double(prof.instancePasses) / prof.updates);
+            prof = MapMgrProfile();
+        }
+    }
 }
 
 void MapManager::RemoveAllObjectsInRemoveList()
