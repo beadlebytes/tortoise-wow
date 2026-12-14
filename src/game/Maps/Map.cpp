@@ -60,6 +60,8 @@
 #include "CreatureGroups.h"
 #include "Logging/DatabaseLogger.hpp"
 #include "PerfStats.h"
+#include "Config/Config.h"
+#include <chrono>
 
 #ifdef ENABLE_ELUNA
 #include "LuaEngine.h"
@@ -955,14 +957,60 @@ void Map::DoUpdate(uint32 maxDiff)
     }
 }
 
+// ---------------------------------------------------------------------------
+// diag/core-tick-profile: TEMPORARY diagnostics, not for merging.
+//
+// With Diag.CoreProfile.IntervalSec > 0 in mangosd.conf each continent adds up
+// how long every step of Map::Update took and writes one "COREPROF map" line
+// to perf.log per interval: the average per update in ms. "wait" is the time
+// a continent that finished early spends waiting for the other one (it keeps
+// updating its players meanwhile), so "work" is the total without it.
+// World::Update writes the matching "COREPROF world" line.
+namespace
+{
+    uint32 CoreProfileIntervalMs()
+    {
+        static uint32 const ms = uint32(std::max(0, sConfig.GetIntDefault("Diag.CoreProfile.IntervalSec", 0))) * 1000;
+        return ms;
+    }
+
+    struct MapProfile
+    {
+        enum { SCRIPTS, SESS, PLAYERS, CELLS, OBJUPD, RELOC, PLAYERS2, CORPSES, WAIT, GRIDS, TAIL, SECTIONS };
+        uint64 us[SECTIONS] = {};
+        uint64 totalUs = 0;
+        uint32 maxUs = 0;
+        uint32 updates = 0;
+        uint32 extraPlayerUpdates = 0;
+        uint64 players = 0;
+        std::chrono::steady_clock::time_point windowStart = std::chrono::steady_clock::now();
+    };
+
+    // One per continent; a continent is updated by one thread at a time.
+    MapProfile g_mapProfile[2];
+}
+
 void Map::Update(uint32 t_diff)
 {
+    bool const diagProf = GetId() < 2 && IsContinent() && CoreProfileIntervalMs() != 0;
+    auto const diagProfStart = std::chrono::steady_clock::now();
+    auto diagProfLast = diagProfStart;
+    auto diagProfMark = [&](int section)
+    {
+        if (!diagProf)
+            return;
+        auto const now = std::chrono::steady_clock::now();
+        g_mapProfile[GetId()].us[section] += uint64(std::chrono::duration_cast<std::chrono::microseconds>(now - diagProfLast).count());
+        diagProfLast = now;
+    };
+
     XScopeStatTimer ScopeStatTimer{ UpdateTimer };
     ScriptRegistry<AllMapScript>::ForEach([&](AllMapScript* script)
     {
         script->OnMapUpdate(this, t_diff);
     });
 
+    diagProfMark(MapProfile::SCRIPTS);
     uint32 updateMapTime = WorldTimer::getMSTime();
     _dynamicTree.update(t_diff);
 
@@ -980,29 +1028,36 @@ void Map::Update(uint32 t_diff)
         }
     }
     uint32 sessionsUpdateTime = WorldTimer::getMSTimeDiffToNow(updateMapTime);
+    diagProfMark(MapProfile::SESS);
 
     /// update players at tick
     std::chrono::high_resolution_clock::time_point start = std::chrono::high_resolution_clock::now();
     UpdateSessionsMovementAndSpellsIfNeeded();
     UpdatePlayers();
     uint32 playersUpdateTime = WorldTimer::getMSTimeDiffToNow(updateMapTime) - sessionsUpdateTime;
+    diagProfMark(MapProfile::PLAYERS);
 
     UpdateCells(t_diff);
     uint32 activeCellsUpdateTime = WorldTimer::getMSTimeDiffToNow(updateMapTime) - playersUpdateTime - sessionsUpdateTime;
+    diagProfMark(MapProfile::CELLS);
 
     // Send world objects and item update field changes
     SendObjectUpdates();
     uint32 objectsUpdateTime = WorldTimer::getMSTimeDiffToNow(updateMapTime) - activeCellsUpdateTime - playersUpdateTime - sessionsUpdateTime;
+    diagProfMark(MapProfile::OBJUPD);
 
     UpdateVisibilityForRelocations();
     uint32 visibilityUpdateTime = WorldTimer::getMSTimeDiffToNow(updateMapTime) - objectsUpdateTime - activeCellsUpdateTime - playersUpdateTime - sessionsUpdateTime;
+    diagProfMark(MapProfile::RELOC);
 
     UpdateSessionsMovementAndSpellsIfNeeded();
     UpdatePlayers();
     uint32 playersUpdateTime2 = WorldTimer::getMSTimeDiffToNow(updateMapTime) - objectsUpdateTime - activeCellsUpdateTime - playersUpdateTime - sessionsUpdateTime - visibilityUpdateTime;
 
+    diagProfMark(MapProfile::PLAYERS2);
     RemoveCorpses();
     RemoveOldBones(t_diff);
+    diagProfMark(MapProfile::CORPSES);
 
     updateMapTime = WorldTimer::getMSTimeDiffToNow(updateMapTime);
 
@@ -1021,6 +1076,7 @@ void Map::Update(uint32 t_diff)
         }
         additionnalWaitTime = WorldTimer::getMSTimeDiffToNow(additionnalWaitTime);
     }
+    diagProfMark(MapProfile::WAIT);
     // Don't unload grids if it's battleground, since we may have manually added GOs,creatures, those doesn't load from DB at grid re-load !
     // This isn't really bother us, since as soon as we have instanced BG-s, the whole map unloads as the BG gets ended
     if (!IsBattleGround())
@@ -1035,6 +1091,7 @@ void Map::Update(uint32 t_diff)
         }
     }
 
+    diagProfMark(MapProfile::GRIDS);
     ///- Process necessary scripts
     if (m_uiScriptedEventsTimer <= t_diff)
     {
@@ -1097,6 +1154,31 @@ void Map::Update(uint32 t_diff)
                 m_VisibleDistance = World::GetMaxVisibleDistanceOnContinents();
         }
     }
+    if (diagProf)
+    {
+        diagProfMark(MapProfile::TAIL);
+        MapProfile& prof = g_mapProfile[GetId()];
+        uint32 const us = uint32(std::chrono::duration_cast<std::chrono::microseconds>(diagProfLast - diagProfStart).count());
+        prof.totalUs += us;
+        prof.maxUs = std::max(prof.maxUs, us);
+        prof.extraPlayerUpdates += additionnalUpdateCounts;
+        prof.players += m_mapRefManager.getSize();
+        ++prof.updates;
+        uint32 const windowMs = uint32(std::chrono::duration_cast<std::chrono::milliseconds>(diagProfLast - prof.windowStart).count());
+        if (windowMs >= CoreProfileIntervalMs())
+        {
+            double const n = double(prof.updates) * 1000.0;
+            sLog.out(LOG_PERFORMANCE, "COREPROF map %u: %u updates in %.1f s, %u players | avg %.2f ms, work %.2f ms, max %.1f ms | scripts %.2f | sess %.2f | players %.2f | cells %.2f | objupd %.2f | reloc %.2f | players2 %.2f | corpses %.2f | wait %.2f (%u extra player updates) | grids %.2f | tail %.2f",
+                GetId(), prof.updates, windowMs / 1000.0, uint32(prof.players / prof.updates),
+                prof.totalUs / n, (prof.totalUs - prof.us[MapProfile::WAIT]) / n, prof.maxUs / 1000.0,
+                prof.us[MapProfile::SCRIPTS] / n, prof.us[MapProfile::SESS] / n, prof.us[MapProfile::PLAYERS] / n,
+                prof.us[MapProfile::CELLS] / n, prof.us[MapProfile::OBJUPD] / n, prof.us[MapProfile::RELOC] / n,
+                prof.us[MapProfile::PLAYERS2] / n, prof.us[MapProfile::CORPSES] / n, prof.us[MapProfile::WAIT] / n,
+                prof.extraPlayerUpdates, prof.us[MapProfile::GRIDS] / n, prof.us[MapProfile::TAIL] / n);
+            prof = MapProfile();
+        }
+    }
+
     m_updateFinished = true;
 }
 
