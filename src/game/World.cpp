@@ -2597,10 +2597,15 @@ void TotalMoneyCallback(QueryResult* result, uint32 money)
 // diag/core-tick-profile: TEMPORARY diagnostics, not for merging.
 // With Diag.CoreProfile.IntervalSec > 0 in mangosd.conf World::Update adds up
 // how long each of its parts took and writes one "COREPROF world" line to
-// perf.log per interval: the average per tick in ms. "maps" is the wall time
-// of the map system (the continents run on their own threads meanwhile, see
-// the "COREPROF map" lines); "scripts" is the world scripts' OnUpdate, which
-// is where a bot module does its work.
+// perf.log per interval: the average per tick in ms. "mapsys" is the wall time
+// of sMapMgr.Update, which waits for the slowest continent and for every
+// instance map, so it compares with the larger of the two "COREPROF map"
+// averages. "asyncstart" is the uptime write and the start of the async task
+// pool, "managers" is battlegrounds, LFG, guards, zone scripts, dynamic
+// visibility and the group check, "asyncwait" is the wait for the async tasks.
+// "scripts" is the world scripts' OnUpdate, where a bot module does its work;
+// it runs after everything else on the world thread, so the parts add up to
+// the tick.
 namespace
 {
     uint32 CoreProfileIntervalMs()
@@ -2611,7 +2616,7 @@ namespace
 
     struct WorldProfile
     {
-        enum { PRE, SESSIONS, MAPS, MANAGERS, ASYNCWAIT, RESULTS, MISC, SCRIPTS, SECTIONS };
+        enum { PRE, SESSIONS, ASYNCSTART, TRANSPORTS, MAPSYS, MANAGERS, ASYNCWAIT, RESULTS, MISC, SCRIPTS, SECTIONS };
         uint64 us[SECTIONS] = {};
         uint64 totalUs = 0;
         uint32 maxUs = 0;
@@ -2712,9 +2717,11 @@ void World::Update(uint32 diff)
     _asyncTasks.clear();
     lock.unlock();
 
+    diagProfMark(WorldProfile::ASYNCSTART);
     sTransportMgr.Update(diff);
+    diagProfMark(WorldProfile::TRANSPORTS);
     sMapMgr.Update(diff);
-    diagProfMark(WorldProfile::MAPS);
+    diagProfMark(WorldProfile::MAPSYS);
     sBattleGroundMgr.Update(diff);
     sLFGMgr.Update(diff);
     sLFTMgr.Update(diff);
@@ -2918,10 +2925,11 @@ void World::Update(uint32 diff)
         if (windowMs >= CoreProfileIntervalMs())
         {
             double const n = double(prof.ticks) * 1000.0;
-            sLog.out(LOG_PERFORMANCE, "COREPROF world: %u ticks in %.1f s (%.2f ms wall per tick), %u sessions | update avg %.2f ms, max %.1f ms | pre %.2f | sessions %.2f | maps %.2f | managers %.2f | asyncwait %.2f | results %.2f | misc %.2f | scripts %.2f",
+            sLog.out(LOG_PERFORMANCE, "COREPROF world: %u ticks in %.1f s (%.2f ms wall per tick), %u sessions | update avg %.2f ms, max %.1f ms | pre %.2f | sessions %.2f | asyncstart %.2f | transports %.2f | mapsys %.2f | managers %.2f | asyncwait %.2f | results %.2f | misc %.2f | scripts %.2f",
                 prof.ticks, windowMs / 1000.0, double(windowMs) / prof.ticks, uint32(m_sessions.size()),
                 prof.totalUs / n, prof.maxUs / 1000.0,
-                prof.us[WorldProfile::PRE] / n, prof.us[WorldProfile::SESSIONS] / n, prof.us[WorldProfile::MAPS] / n,
+                prof.us[WorldProfile::PRE] / n, prof.us[WorldProfile::SESSIONS] / n, prof.us[WorldProfile::ASYNCSTART] / n,
+                prof.us[WorldProfile::TRANSPORTS] / n, prof.us[WorldProfile::MAPSYS] / n,
                 prof.us[WorldProfile::MANAGERS] / n, prof.us[WorldProfile::ASYNCWAIT] / n, prof.us[WorldProfile::RESULTS] / n,
                 prof.us[WorldProfile::MISC] / n, prof.us[WorldProfile::SCRIPTS] / n);
             prof = WorldProfile();
