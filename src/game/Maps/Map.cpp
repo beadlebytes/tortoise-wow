@@ -20,6 +20,7 @@
  */
 
 #include "Map.h"
+#include "Config/Config.h"
 #include "MapManager.h"
 #include "Player.h"
 #include "GridNotifiers.h"
@@ -683,11 +684,55 @@ void Map::UpdateSync(const uint32 diff)
 // less than one cell: a creature can aggro from outside the reach (aggro
 // comes from the player's relocation), and must be updated from the next
 // tick on.
+//
+// The same goes for active objects that are not players
+// (MapUpdate.ActiveObjectGridActivationDistance, 0 = no difference). A
+// continent has several hundred of them, mostly the creatures of patrol
+// formations, which are active so that the patrol keeps walking with nobody
+// near. Each kept the full distance around itself updating, so together they
+// kept most of a continent's creatures updating every tick whatever the bots'
+// reach was. An active creature needs itself updated, and its formation
+// mates are active themselves; what stands a hundred yards away from a patrol
+// that no player is near does not need to move. A creature in combat or
+// controlled by a player (a pet, a possessed creature, an eye) keeps the full
+// distance, and so does every active object that is not a creature or a game
+// object (a far sight target is a dynamic object).
 static float CellUpdateReach(Map const* map, WorldObject const* object)
 {
     float const reach = object->GetGridActivationDistance();
-    if (!object->IsPlayer() || !map->IsContinent())
+    if (!map->IsContinent())
         return reach;
+
+    if (!object->IsPlayer())
+    {
+        // Read once: this runs for every active object on every cell update.
+        static uint32 const configuredActive = static_cast<uint32>(std::max(0, sConfig.GetIntDefault("MapUpdate.ActiveObjectGridActivationDistance", 0)));
+        if (!configuredActive)
+            return reach;
+
+        float const activeReach = std::max(static_cast<float>(configuredActive), static_cast<float>(SIZE_OF_GRID_CELL));
+        if (activeReach >= reach)
+            return reach;
+
+        // Someone looks through it (mind vision on a creature puts it in the active list
+        // through its view point, without the active flag): that player's whole view is
+        // centred here and must stay alive. A creature or game object owns no camera, so
+        // any viewer is a player.
+        if (const_cast<WorldObject*>(object)->GetViewPoint().hasViewers())
+            return reach;
+
+        if (object->IsGameObject())
+            return activeReach;
+
+        if (!object->IsCreature())
+            return reach;
+
+        Creature const* creature = static_cast<Creature const*>(object);
+        if (creature->IsInCombat() || creature->GetCharmerOrOwnerGuid().IsPlayer())
+            return reach;
+
+        return activeReach;
+    }
 
     uint32 const configured = sWorld.getConfig(CONFIG_UINT32_MAPUPDATE_HEADLESS_GRID_ACTIVATION_DISTANCE);
     if (!configured)
@@ -703,6 +748,12 @@ static float CellUpdateReach(Map const* map, WorldObject const* object)
     Player const* player = static_cast<Player const*>(object);
     WorldSession const* session = player->GetSession();
     if (!session || !session->IsHeadless() || player->IsInCombat())
+        return reach;
+
+    // A real player who looks through this bot (mind vision) or controls it (mind control)
+    // sees the world centred on the bot. hasViewers() cannot be the test for a player: its
+    // own camera is always attached to its own view point.
+    if (player->HasAuraType(SPELL_AURA_BIND_SIGHT) || player->GetCharmerGuid().IsPlayer())
         return reach;
 
     return headlessReach;
