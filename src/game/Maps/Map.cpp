@@ -1413,13 +1413,46 @@ void Map::Update(uint32 t_diff)
     // This isn't really bother us, since as soon as we have instanced BG-s, the whole map unloads as the BG gets ended
     if (!IsBattleGround())
     {
+        // CELLDIAG: the grid state pass runs after the map's logged update
+        // time is taken. An active grid is checked every tenth of
+        // GridCleanUpDelay, counted from when it was loaded, and one with no
+        // player in or near it is stopped (every creature in it evades).
+        bool const diagGrids = IsContinent() && CellDiagSlowMs();
+        uint32 diagGridCount[MAX_GRID_STATE] = {};
+        uint32 diagGridChecked = 0;
+        uint32 diagGridStopped = 0;
+        auto const diagGridStart = std::chrono::steady_clock::now();
         for (GridRefManager<NGridType>::iterator i = GridRefManager<NGridType>::begin(); i != GridRefManager<NGridType>::end();)
         {
             NGridType *grid = i->getSource();
             GridInfo *info = i->getSource()->getGridInfoRef();
             ++i;                                                // The update might delete the map and we need the next map before the iterator gets invalid
             MANGOS_ASSERT(grid->GetGridState() >= 0 && grid->GetGridState() < MAX_GRID_STATE);
+            grid_state_t const diagBefore = grid->GetGridState();
+            bool diagDue = false;
+            if (diagGrids)
+            {
+                ++diagGridCount[diagBefore];
+                diagDue = diagBefore == GRID_STATE_ACTIVE && info->getTimeTracker().GetExpiry() <= time_t(t_diff);
+                if (diagDue)
+                    ++diagGridChecked;
+            }
             sMapMgr.UpdateGridState(grid->GetGridState(), *this, *grid, *info, grid->getX(), grid->getY(), t_diff);
+            // An active grid is never unloaded by its own update, so the
+            // pointer is still good.
+            if (diagDue && grid->GetGridState() != GRID_STATE_ACTIVE)
+                ++diagGridStopped;
+        }
+        uint32 const diagGridUs = !diagGrids ? 0 : uint32(std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - diagGridStart).count());
+        // Not every tick: only a pass that checked several grids at once,
+        // stopped one, or took a millisecond.
+        if (diagGrids && (diagGridChecked >= 5 || diagGridStopped || diagGridUs >= 1000))
+        {
+            sLog.out(LOG_PERFORMANCE, "CELLDIAG grids map %u: state pass %u us, diff %u ms | active %u idle %u removal %u | "
+                "active grids checked now %u, of which stopped (creatures evade) %u",
+                GetId(), diagGridUs, t_diff, diagGridCount[GRID_STATE_ACTIVE], diagGridCount[GRID_STATE_IDLE],
+                diagGridCount[GRID_STATE_REMOVAL], diagGridChecked, diagGridStopped);
         }
     }
 
