@@ -62,6 +62,7 @@
 #include "Config/Config.h"
 #include <chrono>
 #include <unordered_map>
+#include <atomic>
 #include "PerfStats.h"
 
 #ifdef ENABLE_ELUNA
@@ -713,12 +714,22 @@ static float CellUpdateReach(Map const* map, WorldObject const* object)
 // an update that takes at least that many ms logs to perf.log what it was made
 // of: time and count by object type, how many objects took over 1 / 10 /
 // 100 ms, the entries with the most time in total, the slowest single
-// objects, and the share of the motion sub-thread step. Synchronous cell
-// update only (MapUpdate.Continents.MTCells.Threads <= 1).
+// objects, the share of the motion sub-thread step, and how much of the cell
+// update was NOT inside any object's Update ("unaccounted": the walk over the
+// players' cells, or a wait). Creatures are also counted by what they were
+// doing before the update (dead, in combat, or their movement type) and by
+// AI kind, game objects by type and loot state. Every 30 s one update is
+// reported whatever it took ("CELLDIAG base") so a stall has a normal tick to
+// be compared with. Synchronous cell update only
+// (MapUpdate.Continents.MTCells.Threads <= 1).
 namespace
 {
     struct CellDiagObject
     {
+        int8 state = -1;   // creature: index into stateCount
+        int8 ai = -1;      // creature: index into aiCount
+        int8 goType = -1;  // game object
+        int8 goLoot = -1;  // game object
         uint32 us = 0;
         uint32 entry = 0;
         uint32 guidLow = 0;
@@ -737,6 +748,18 @@ namespace
         uint32 over100ms = 0;
         uint32 respawned = 0;
         uint32 cells = 0;
+        uint32 anchors = 0;
+        // Creatures by state before the update: 0 dead, 1 in combat, then
+        // 2 + movement generator type for the living ones out of combat.
+        uint32 stateCount[24] = {};
+        uint64 stateNs[24] = {};
+        // Creatures by AI: 0 pet, 1 EventAI, 2 scripted, 3 no AI name, 4 other.
+        uint32 aiCount[5] = {};
+        uint64 aiNs[5] = {};
+        uint32 goTypeCount[40] = {};
+        uint64 goTypeNs[40] = {};
+        uint32 goLootCount[4] = {};
+        uint64 goLootNs[4] = {};
         std::unordered_map<uint64, std::pair<uint32, uint64>> byEntry; // (type << 32 | entry) -> count, ns
         std::vector<CellDiagObject> slowest;                           // the 8 slowest, unsorted
 
@@ -748,7 +771,11 @@ namespace
                 count[i] = 0;
                 ns[i] = 0;
             }
-            over1ms = over10ms = over100ms = respawned = cells = 0;
+            over1ms = over10ms = over100ms = respawned = cells = anchors = 0;
+            for (int i = 0; i < 24; ++i) { stateCount[i] = 0; stateNs[i] = 0; }
+            for (int i = 0; i < 5; ++i) { aiCount[i] = 0; aiNs[i] = 0; }
+            for (int i = 0; i < 40; ++i) { goTypeCount[i] = 0; goTypeNs[i] = 0; }
+            for (int i = 0; i < 4; ++i) { goLootCount[i] = 0; goLootNs[i] = 0; }
             byEntry.clear();
             slowest.clear();
         }
@@ -766,6 +793,10 @@ namespace
                 ++over100ms;
             if (didRespawn)
                 ++respawned;
+            if (object.state >= 0) { ++stateCount[object.state]; stateNs[object.state] += objectNs; }
+            if (object.ai >= 0) { ++aiCount[object.ai]; aiNs[object.ai] += objectNs; }
+            if (object.goType >= 0) { ++goTypeCount[object.goType]; goTypeNs[object.goType] += objectNs; }
+            if (object.goLoot >= 0) { ++goLootCount[object.goLoot]; goLootNs[object.goLoot] += objectNs; }
 
             auto& perEntry = byEntry[(uint64(type) << 32) | object.entry];
             ++perEntry.first;
@@ -791,6 +822,20 @@ namespace
 
     thread_local CellDiagState t_cellDiag;
 
+    // Player updates on this thread since the last cell update ended (the
+    // first slow update of a stall also shows 160-300 ms in "players").
+    struct PlayerDiagState
+    {
+        uint32 count = 0;
+        uint64 ns = 0;
+        uint32 over1ms = 0;
+        uint32 over10ms = 0;
+        uint32 slowestUs = 0;
+        uint32 slowestGuid = 0;
+        void Reset() { count = over1ms = over10ms = slowestUs = slowestGuid = 0; ns = 0; }
+    };
+    thread_local PlayerDiagState t_playerDiag;
+
     // ObjectUpdater with a clock around every update. Same visiting order and
     // the same copy-first rule for creatures as MaNGOS::ObjectUpdater.
     struct DiagObjectUpdater
@@ -807,7 +852,36 @@ namespace
             info.typeId = object->GetTypeId();
             info.x = object->GetPositionX();
             info.y = object->GetPositionY();
-            bool const wasDeadCreature = info.typeId == TYPEID_UNIT && !static_cast<Creature*>(object)->IsAlive();
+            bool wasDeadCreature = false;
+            if (info.typeId == TYPEID_UNIT)
+            {
+                Creature* creature = static_cast<Creature*>(object);
+                wasDeadCreature = !creature->IsAlive();
+                if (wasDeadCreature)
+                    info.state = 0;
+                else if (creature->IsInCombat())
+                    info.state = 1;
+                else
+                    info.state = int8(2 + std::min<uint32>(uint32(creature->GetMotionMaster()->GetCurrentMovementGeneratorType()), 21));
+                if (creature->IsPet())
+                    info.ai = 0;
+                else
+                {
+                    std::string const aiName = creature->GetAIName();
+                    if (aiName == "EventAI")
+                        info.ai = 1;
+                    else if (creature->GetScriptId())
+                        info.ai = 2;
+                    else
+                        info.ai = aiName.empty() ? 3 : 4;
+                }
+            }
+            else if (info.typeId == TYPEID_GAMEOBJECT)
+            {
+                GameObject* go = static_cast<GameObject*>(object);
+                info.goType = int8(std::min<uint32>(uint32(go->GetGoType()), 39));
+                info.goLoot = int8(std::min<uint32>(uint32(go->getLootState()), 3));
+            }
 
             auto const start = std::chrono::steady_clock::now();
             {
@@ -858,17 +932,75 @@ namespace
         }
     }
 
-    void CellDiagReport(uint32 mapId, uint32 cellsMs, uint32 motionMs, uint32 motionUnits)
+    char const* CellDiagStateName(int index)
+    {
+        switch (index)
+        {
+            case 0:  return "dead";
+            case 1:  return "combat";
+            case 2 + IDLE_MOTION_TYPE:     return "idle";
+            case 2 + RANDOM_MOTION_TYPE:   return "random";
+            case 2 + WAYPOINT_MOTION_TYPE: return "waypoint";
+            case 2 + CHASE_MOTION_TYPE:    return "chase";
+            case 2 + HOME_MOTION_TYPE:     return "home";
+            case 2 + POINT_MOTION_TYPE:    return "point";
+            case 2 + FOLLOW_MOTION_TYPE:   return "follow";
+            case 2 + PATROL_MOTION_TYPE:   return "patrol";
+            default: return nullptr;
+        }
+    }
+
+    void CellDiagAppend(std::string& out, char const* name, int index, uint32 count, uint64 ns)
+    {
+        if (!count)
+            return;
+        char line[96];
+        if (name)
+            snprintf(line, sizeof(line), " %s %u %ums;", name, count, uint32(ns / 1000000));
+        else
+            snprintf(line, sizeof(line), " #%d %u %ums;", index, count, uint32(ns / 1000000));
+        out += line;
+    }
+
+    void CellDiagReport(char const* tag, uint32 mapId, uint32 cellsMs, uint32 motionMs, uint32 motionUnits)
     {
         CellDiagState& d = t_cellDiag;
-        sLog.out(LOG_PERFORMANCE, "CELLDIAG map %u: cells %ums (%u cells) motion %ums (%u units) | "
-            "creatures %u in %ums | gameobjects %u in %ums | dynobjects %u in %ums | "
+        PlayerDiagState& p = t_playerDiag;
+        uint64 objectNs = 0;
+        for (int i = 0; i < 8; ++i)
+            objectNs += d.ns[i];
+        uint32 const objectsMs = uint32(objectNs / 1000000);
+        sLog.out(LOG_PERFORMANCE, "%s map %u: cells %ums = objects %ums + unaccounted %ums (%u cells, %u anchors) | "
+            "motion %ums (%u units) | players since last cell update: %u in %ums, over 1ms %u, over 10ms %u, slowest guid %u %.1fms",
+            tag, mapId, cellsMs, objectsMs, cellsMs > objectsMs ? cellsMs - objectsMs : 0, d.cells, d.anchors,
+            motionMs, motionUnits,
+            p.count, uint32(p.ns / 1000000), p.over1ms, p.over10ms, p.slowestGuid, p.slowestUs / 1000.0f);
+        sLog.out(LOG_PERFORMANCE, "%s map %u types: creatures %u in %ums | gameobjects %u in %ums | dynobjects %u in %ums | "
             "objects over 1ms %u, over 10ms %u, over 100ms %u | respawned %u",
-            mapId, cellsMs, d.cells, motionMs, motionUnits,
+            tag, mapId,
             d.count[TYPEID_UNIT & 7], uint32(d.ns[TYPEID_UNIT & 7] / 1000000),
             d.count[TYPEID_GAMEOBJECT & 7], uint32(d.ns[TYPEID_GAMEOBJECT & 7] / 1000000),
             d.count[TYPEID_DYNAMICOBJECT & 7], uint32(d.ns[TYPEID_DYNAMICOBJECT & 7] / 1000000),
             d.over1ms, d.over10ms, d.over100ms, d.respawned);
+
+        std::string states;
+        for (int i = 0; i < 24; ++i)
+            CellDiagAppend(states, CellDiagStateName(i), i - 2, d.stateCount[i], d.stateNs[i]);
+        static char const* const aiNames[5] = { "pet", "eventai", "scripted", "noainame", "otherai" };
+        std::string ais;
+        for (int i = 0; i < 5; ++i)
+            CellDiagAppend(ais, aiNames[i], i, d.aiCount[i], d.aiNs[i]);
+        sLog.out(LOG_PERFORMANCE, "%s map %u creatures by state (count ms; #N = movement type N):%s | by AI:%s",
+            tag, mapId, states.c_str(), ais.c_str());
+
+        std::string goTypes;
+        for (int i = 0; i < 40; ++i)
+            CellDiagAppend(goTypes, nullptr, i, d.goTypeCount[i], d.goTypeNs[i]);
+        std::string goLoot;
+        for (int i = 0; i < 4; ++i)
+            CellDiagAppend(goLoot, nullptr, i, d.goLootCount[i], d.goLootNs[i]);
+        sLog.out(LOG_PERFORMANCE, "%s map %u gameobjects by type (#type count ms):%s | by loot state:%s",
+            tag, mapId, goTypes.c_str(), goLoot.c_str());
 
         std::vector<std::pair<uint64, std::pair<uint32, uint64>>> entries(d.byEntry.begin(), d.byEntry.end());
         std::sort(entries.begin(), entries.end(), [](auto const& a, auto const& b) { return a.second.second > b.second.second; });
@@ -880,7 +1012,7 @@ namespace
                 uint32(entries[i].first & 0xFFFFFFFFull), entries[i].second.first, uint32(entries[i].second.second / 1000000));
             top += line;
         }
-        sLog.out(LOG_PERFORMANCE, "CELLDIAG map %u top entries by total time (%u distinct):%s", mapId, uint32(entries.size()), top.c_str());
+        sLog.out(LOG_PERFORMANCE, "%s map %u top entries by total time (%u distinct):%s", tag, mapId, uint32(entries.size()), top.c_str());
 
         std::sort(d.slowest.begin(), d.slowest.end(), [](CellDiagObject const& a, CellDiagObject const& b) { return a.us > b.us; });
         std::string slow;
@@ -891,7 +1023,7 @@ namespace
                 object.entry, object.guidLow, object.us / 1000.0f, object.x, object.y);
             slow += line;
         }
-        sLog.out(LOG_PERFORMANCE, "CELLDIAG map %u slowest objects:%s", mapId, slow.c_str());
+        sLog.out(LOG_PERFORMANCE, "%s map %u slowest objects:%s", tag, mapId, slow.c_str());
     }
 }
 // ---------------------------------------------------------------------------
@@ -904,6 +1036,9 @@ inline void Map::UpdateCellsAroundObject(uint32 now, uint32 diff, WorldObject co
     MaNGOS::ObjectUpdater updater(diff, now);
     TypeContainerVisitor<MaNGOS::ObjectUpdater, GridTypeMapContainer  > grid_object_update(updater);
     TypeContainerVisitor<MaNGOS::ObjectUpdater, WorldTypeMapContainer > world_object_update(updater);
+
+    if (t_cellDiag.on) // diag/cell-update-stall
+        ++t_cellDiag.anchors;
 
     //lets update mobs/objects in ALL visible cells around player!
     CellArea area = Cell::CalculateCellArea(object->GetPositionX(), object->GetPositionY(), CellUpdateReach(this, object));
@@ -1073,8 +1208,18 @@ inline void Map::UpdateCells(uint32 map_diff)
         auto const diagEnd = std::chrono::steady_clock::now();
         uint32 const cellsMs = uint32(std::chrono::duration_cast<std::chrono::milliseconds>(diagCellsDone - diagStart).count());
         uint32 const motionMs = uint32(std::chrono::duration_cast<std::chrono::milliseconds>(diagEnd - diagCellsDone).count());
+        // One report every 30 s whatever it took, as the normal tick to
+        // compare a stall with.
+        static std::atomic<uint32> lastBaseMs[2] = { {0}, {0} };
+        std::atomic<uint32>& lastBase = lastBaseMs[GetId() & 1];
         if (cellsMs + motionMs >= diagSlowMs)
-            CellDiagReport(GetId(), cellsMs, motionMs, diagMotionUnits);
+            CellDiagReport("CELLDIAG", GetId(), cellsMs, motionMs, diagMotionUnits);
+        else if (WorldTimer::getMSTimeDiff(lastBase.load(), now) >= 30000)
+        {
+            lastBase.store(now);
+            CellDiagReport("CELLDIAG base", GetId(), cellsMs, motionMs, diagMotionUnits);
+        }
+        t_playerDiag.Reset();
     }
 }
 
@@ -1150,9 +1295,28 @@ void Map::UpdatePlayers()
             plr->AddSkippedUpdateTime(diff);
             continue;
         }
+        // diag/cell-update-stall: time each player update on a continent.
+        bool const diagPlayers = IsContinent() && CellDiagSlowMs();
+        auto const diagPlayerStart = diagPlayers ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
         WorldObject::UpdateHelper helper(plr);
         helper.UpdateRealTime(now, diff + plr->GetSkippedUpdateTime());
         plr->ResetSkippedUpdateTime();
+        if (diagPlayers)
+        {
+            uint64 const playerNs = uint64(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - diagPlayerStart).count());
+            ++t_playerDiag.count;
+            t_playerDiag.ns += playerNs;
+            if (playerNs >= 1000000ull)
+                ++t_playerDiag.over1ms;
+            if (playerNs >= 10000000ull)
+                ++t_playerDiag.over10ms;
+            if (playerNs / 1000 > t_playerDiag.slowestUs)
+            {
+                t_playerDiag.slowestUs = uint32(playerNs / 1000);
+                t_playerDiag.slowestGuid = plr->GetGUIDLow();
+            }
+        }
     }
     if (updateInactivePlayers)
         _inactivePlayersSkippedUpdates = 0;
