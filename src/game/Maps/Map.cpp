@@ -654,6 +654,38 @@ void Map::UpdateSync(const uint32 diff)
     */
 }
 
+// How far around an object the cells of a map are kept updated.
+//
+// A headless player (a session with no network transport: a bot) on a
+// continent can be given a shorter reach than the map's grid activation
+// distance (MapUpdate.HeadlessGridActivationDistance, 0 = no difference).
+// The map's distance follows the visibility distance, which is sized for what
+// a person at a screen should see alive; nobody watches through a bot, and a
+// real player keeps every cell within the full distance of themselves
+// updated whatever the bots around do. With a thousand bots spread over the
+// continents the full distance keeps most of the world's creatures updating
+// every tick for nobody.
+//
+// Only the update reach changes: grids are loaded as before, and a creature
+// outside the reach still exists, can be seen and targeted, and updates again
+// as soon as any player or active object is within reach of its cell.
+static float CellUpdateReach(Map const* map, WorldObject const* object)
+{
+    float const reach = object->GetGridActivationDistance();
+    if (!object->IsPlayer() || !map->IsContinent())
+        return reach;
+
+    uint32 const headlessReach = sWorld.getConfig(CONFIG_UINT32_MAPUPDATE_HEADLESS_GRID_ACTIVATION_DISTANCE);
+    if (!headlessReach || static_cast<float>(headlessReach) >= reach)
+        return reach;
+
+    WorldSession const* session = static_cast<Player const*>(object)->GetSession();
+    if (!session || session->HasNetworkTransport())
+        return reach;
+
+    return static_cast<float>(headlessReach);
+}
+
 inline void Map::UpdateCellsAroundObject(uint32 now, uint32 diff, WorldObject const* object)
 {
     if (!object || !object->IsInWorld() || !object->IsPositionValid())
@@ -664,7 +696,7 @@ inline void Map::UpdateCellsAroundObject(uint32 now, uint32 diff, WorldObject co
     TypeContainerVisitor<MaNGOS::ObjectUpdater, WorldTypeMapContainer > world_object_update(updater);
 
     //lets update mobs/objects in ALL visible cells around player!
-    CellArea area = Cell::CalculateCellArea(object->GetPositionX(), object->GetPositionY(), object->GetGridActivationDistance());
+    CellArea area = Cell::CalculateCellArea(object->GetPositionX(), object->GetPositionY(), CellUpdateReach(this, object));
 
     for (uint32 x = area.low_bound.x_coord; x <= area.high_bound.x_coord; ++x)
     {
@@ -691,7 +723,7 @@ inline void Map::MarkCellsAroundObject(WorldObject const* object)
     if (!object || !object->IsInWorld() || !object->IsPositionValid())
         return;
 
-    CellArea area = Cell::CalculateCellArea(object->GetPositionX(), object->GetPositionY(), object->GetGridActivationDistance());
+    CellArea area = Cell::CalculateCellArea(object->GetPositionX(), object->GetPositionY(), CellUpdateReach(this, object));
 
     for (uint32 x = area.low_bound.x_coord; x <= area.high_bound.x_coord; ++x)
     {
