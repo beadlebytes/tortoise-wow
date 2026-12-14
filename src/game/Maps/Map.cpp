@@ -118,10 +118,16 @@ Map::~Map()
 
 void Map::LoadMapAndVMap(int gx, int gy)
 {
-    if (m_bLoadedGrids[gx][gx])
+    if (m_bLoadedGrids[gx][gy])
         return;
 
-    GridMap * pInfo = m_TerrainData->Load(gx, gy);
+    // TerrainInfo keeps its tiles the other way round: TerrainInfo::GetGrid looks a position
+    // up under [index from world y][index from world x], while gx here comes from world x.
+    // Reference the tile under the index the lookups use. Referenced the unswapped way, the
+    // tiles in use always counted 0 references, so TerrainInfo::CleanUpGrids deleted every one
+    // of them once a minute and the next height or path lookups read them from disk again
+    // (a stall of one to three seconds per continent with many players spread over the map).
+    GridMap * pInfo = m_TerrainData->Load(gy, gx);
     if (pInfo)
         m_bLoadedGrids[gx][gy] = true;
 }
@@ -1592,7 +1598,7 @@ bool Map::UnloadGrid(const uint32 &x, const uint32 &y, bool pForce)
     if (m_bLoadedGrids[gx][gy])
     {
         m_bLoadedGrids[gx][gy] = false;
-        m_TerrainData->Unload(gx, gy);
+        m_TerrainData->Unload(gy, gx); // swapped like the Load in Map::LoadMapAndVMap
     }
 
     DEBUG_LOG("Unloading grid[%u,%u] for map %u finished", x, y, i_id);
