@@ -944,7 +944,10 @@ uint32 Unit::DealDamage(Unit* pVictim, uint32 damage, CleanDamage const* cleanDa
             else
                 pVictim->AddThreat(this, threat, (cleanDamage && cleanDamage->hitOutCome == MELEE_HIT_CRIT), damageSchoolMask, spellProto);
         }
-        else                                                // victim is a player
+        // Not a plain else: with addThreat false (an aura script can clear it, Ignite does) a
+        // creature victim used to fall into this branch and be used as a Player, so the
+        // durability roll read an Item pointer out of unrelated memory.
+        else if (pVictim->IsPlayer())
         {
             // Rage from damage received
             if (this != pVictim && pVictim->GetPowerType() == POWER_RAGE)
