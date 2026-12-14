@@ -707,6 +707,13 @@ static float CellUpdateReach(Map const* map, WorldObject const* object)
         if (activeReach >= reach)
             return reach;
 
+        // Someone looks through it (mind vision on a creature puts it in the active list
+        // through its view point, without the active flag): that player's whole view is
+        // centred here and must stay alive. A creature or game object owns no camera, so
+        // any viewer is a player.
+        if (const_cast<WorldObject*>(object)->GetViewPoint().hasViewers())
+            return reach;
+
         if (object->IsGameObject())
             return activeReach;
 
@@ -734,6 +741,12 @@ static float CellUpdateReach(Map const* map, WorldObject const* object)
     Player const* player = static_cast<Player const*>(object);
     WorldSession const* session = player->GetSession();
     if (!session || !session->IsHeadless() || player->IsInCombat())
+        return reach;
+
+    // A real player who looks through this bot (mind vision) or controls it (mind control)
+    // sees the world centred on the bot. hasViewers() cannot be the test for a player: its
+    // own camera is always attached to its own view point.
+    if (player->HasAuraType(SPELL_AURA_BIND_SIGHT) || player->GetCharmerGuid().IsPlayer())
         return reach;
 
     return headlessReach;

@@ -269,7 +269,8 @@ MapUpdate.HeadlessGridActivationDistance = 0
 # formations) inside which creatures and objects of a continent are kept updated.
 # 0 = the full grid activation distance, as for a player. A value below one cell (67)
 # counts as one cell. A creature in combat or controlled by a player always gets the full
-# distance. Read once at startup. With many bots and MapUpdate.HeadlessGridActivationDistance
+# distance, and so does anything a player is looking through (mind vision). Read once at
+# startup: ".reload config" does not change it. With many bots and MapUpdate.HeadlessGridActivationDistance
 # set, the same value here (for example 100) stops the patrols from keeping most of a
 # continent updating for nobody.
 MapUpdate.ActiveObjectGridActivationDistance = 0
