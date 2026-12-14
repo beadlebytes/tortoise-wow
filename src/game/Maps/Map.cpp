@@ -118,7 +118,12 @@ Map::~Map()
 
 void Map::LoadMapAndVMap(int gx, int gy)
 {
-    if (m_bLoadedGrids[gx][gx])
+    // This test read [gx][gx]. A grid whose diagonal grid (gx, gx) was already loaded then
+    // returned here without taking its reference in TerrainInfo, so its tile counted 0
+    // references and TerrainInfo::CleanUpGrids (every 60 s per map) deleted it with its vmap
+    // and mmap tile; the next height or path lookup read all three from disk again. With
+    // players spread over a continent that is a stall of one to three seconds every minute.
+    if (m_bLoadedGrids[gx][gy])
         return;
 
     GridMap * pInfo = m_TerrainData->Load(gx, gy);
