@@ -43,6 +43,40 @@
 // Target server framerate is 1000/WORLD_SLEEP_CONST
 #define WORLD_SLEEP_CONST 50
 
+#ifdef _WIN32
+#include <windows.h>
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+#endif
+
+namespace
+{
+    // The pause that fills a world tick up to WORLD_SLEEP_CONST.
+    // On Windows a plain sleep ends on the system timer's next beat, and that timer beats
+    // every 15.6 ms unless the process asks for more, which this server does not. A tick
+    // that needed a 10 ms pause got one of 10 to 25 ms: measured 2026-12-14 with 1000 bots,
+    // update 53 ms on average but 62 ms from tick to tick. A high-resolution waitable timer
+    // (Windows 10 1803 and later) ends within about half a millisecond and changes nothing
+    // for the rest of the process. Where it is missing the old sleep is used.
+    void SleepRestOfTick(uint32 ms)
+    {
+#ifdef _WIN32
+        static HANDLE const timer = CreateWaitableTimerExW(nullptr, nullptr,
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (timer)
+        {
+            LARGE_INTEGER due;
+            due.QuadPart = -static_cast<LONGLONG>(ms) * 10000; // relative, in 100 ns steps
+            if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) &&
+                WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0)
+                return;
+        }
+#endif
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    }
+}
+
 // Heartbeat for the World
 void WorldRunnable::operator()()
 {
@@ -112,7 +146,7 @@ void WorldRunnable::operator()()
 
         sPerfMonitor.WorldSleep.Begin();
         if (updateTime < WORLD_SLEEP_CONST)
-            std::this_thread::sleep_for(std::chrono::milliseconds(WORLD_SLEEP_CONST - updateTime));
+            SleepRestOfTick(WORLD_SLEEP_CONST - updateTime);
         sPerfMonitor.WorldSleep.End();
 
 		sPerfMonitor.FrameEnd(diff);
