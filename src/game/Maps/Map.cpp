@@ -59,6 +59,9 @@
 #include "Geometry.h"
 #include "CreatureGroups.h"
 #include "Logging/DatabaseLogger.hpp"
+#include "Config/Config.h"
+#include <chrono>
+#include <unordered_map>
 #include "PerfStats.h"
 
 #ifdef ENABLE_ELUNA
@@ -701,6 +704,198 @@ static float CellUpdateReach(Map const* map, WorldObject const* object)
     return headlessReach;
 }
 
+// ---------------------------------------------------------------------------
+// diag/cell-update-stall: TEMPORARY diagnostics, not for merging.
+//
+// Once a minute each continent's cell update takes 1.5 to 3 s (perf.log
+// "Update single map ... cells"). With Diag.CellUpdate.SlowMs > 0 in
+// mangosd.conf every object updated by a continent's cell update is timed, and
+// an update that takes at least that many ms logs to perf.log what it was made
+// of: time and count by object type, how many objects took over 1 / 10 /
+// 100 ms, the entries with the most time in total, the slowest single
+// objects, and the share of the motion sub-thread step. Synchronous cell
+// update only (MapUpdate.Continents.MTCells.Threads <= 1).
+namespace
+{
+    struct CellDiagObject
+    {
+        uint32 us = 0;
+        uint32 entry = 0;
+        uint32 guidLow = 0;
+        uint8 typeId = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+    };
+
+    struct CellDiagState
+    {
+        bool on = false;
+        uint32 count[8] = {};
+        uint64 ns[8] = {};
+        uint32 over1ms = 0;
+        uint32 over10ms = 0;
+        uint32 over100ms = 0;
+        uint32 respawned = 0;
+        uint32 cells = 0;
+        std::unordered_map<uint64, std::pair<uint32, uint64>> byEntry; // (type << 32 | entry) -> count, ns
+        std::vector<CellDiagObject> slowest;                           // the 8 slowest, unsorted
+
+        void Reset(bool enable)
+        {
+            on = enable;
+            for (int i = 0; i < 8; ++i)
+            {
+                count[i] = 0;
+                ns[i] = 0;
+            }
+            over1ms = over10ms = over100ms = respawned = cells = 0;
+            byEntry.clear();
+            slowest.clear();
+        }
+
+        void Note(CellDiagObject const& object, uint64 objectNs, bool didRespawn)
+        {
+            uint8 const type = object.typeId & 7;
+            ++count[type];
+            ns[type] += objectNs;
+            if (objectNs >= 1000000ull)
+                ++over1ms;
+            if (objectNs >= 10000000ull)
+                ++over10ms;
+            if (objectNs >= 100000000ull)
+                ++over100ms;
+            if (didRespawn)
+                ++respawned;
+
+            auto& perEntry = byEntry[(uint64(type) << 32) | object.entry];
+            ++perEntry.first;
+            perEntry.second += objectNs;
+
+            if (objectNs < 200000ull) // under 0.2 ms: never among the slowest worth naming
+                return;
+            CellDiagObject copy = object;
+            copy.us = uint32(objectNs / 1000);
+            if (slowest.size() < 8)
+            {
+                slowest.push_back(copy);
+                return;
+            }
+            size_t least = 0;
+            for (size_t i = 1; i < slowest.size(); ++i)
+                if (slowest[i].us < slowest[least].us)
+                    least = i;
+            if (slowest[least].us < copy.us)
+                slowest[least] = copy;
+        }
+    };
+
+    thread_local CellDiagState t_cellDiag;
+
+    // ObjectUpdater with a clock around every update. Same visiting order and
+    // the same copy-first rule for creatures as MaNGOS::ObjectUpdater.
+    struct DiagObjectUpdater
+    {
+        uint32 i_timeDiff;
+        uint32 i_now;
+        DiagObjectUpdater(uint32 diff, uint32 now) : i_timeDiff(diff), i_now(now) {}
+
+        void UpdateOne(WorldObject* object)
+        {
+            CellDiagObject info;
+            info.entry = object->GetEntry();
+            info.guidLow = object->GetGUIDLow();
+            info.typeId = object->GetTypeId();
+            info.x = object->GetPositionX();
+            info.y = object->GetPositionY();
+            bool const wasDeadCreature = info.typeId == TYPEID_UNIT && !static_cast<Creature*>(object)->IsAlive();
+
+            auto const start = std::chrono::steady_clock::now();
+            {
+                WorldObject::UpdateHelper helper(object);
+                helper.UpdateRealTime(i_now, i_timeDiff);
+            }
+            uint64 const objectNs = uint64(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - start).count());
+
+            // Objects are only queued for removal during an update, so the
+            // pointer is still good here.
+            bool const didRespawn = wasDeadCreature && static_cast<Creature*>(object)->IsAlive();
+            t_cellDiag.Note(info, objectNs, didRespawn);
+        }
+
+        template<class T> void Visit(GridRefManager<T>& m)
+        {
+            for (typename GridRefManager<T>::iterator iter = m.begin(); iter != m.end(); ++iter)
+                UpdateOne(iter->getSource());
+        }
+        void Visit(PlayerMapType&) {}
+        void Visit(CorpseMapType&) {}
+        void Visit(CameraMapType&) {}
+        void Visit(CreatureMapType& m)
+        {
+            std::vector<Creature*> creaturesToUpdate;
+            for (const auto& iter : m)
+                creaturesToUpdate.push_back(iter.getSource());
+            for (Creature* creature : creaturesToUpdate)
+                UpdateOne(creature);
+        }
+    };
+
+    uint32 CellDiagSlowMs()
+    {
+        static uint32 const slowMs = uint32(std::max(0, sConfig.GetIntDefault("Diag.CellUpdate.SlowMs", 0)));
+        return slowMs;
+    }
+
+    char const* CellDiagTypeName(uint8 typeId)
+    {
+        switch (typeId)
+        {
+            case TYPEID_UNIT:          return "creature";
+            case TYPEID_GAMEOBJECT:    return "gameobject";
+            case TYPEID_DYNAMICOBJECT: return "dynobject";
+            default:                   return "other";
+        }
+    }
+
+    void CellDiagReport(uint32 mapId, uint32 cellsMs, uint32 motionMs, uint32 motionUnits)
+    {
+        CellDiagState& d = t_cellDiag;
+        sLog.out(LOG_PERFORMANCE, "CELLDIAG map %u: cells %ums (%u cells) motion %ums (%u units) | "
+            "creatures %u in %ums | gameobjects %u in %ums | dynobjects %u in %ums | "
+            "objects over 1ms %u, over 10ms %u, over 100ms %u | respawned %u",
+            mapId, cellsMs, d.cells, motionMs, motionUnits,
+            d.count[TYPEID_UNIT & 7], uint32(d.ns[TYPEID_UNIT & 7] / 1000000),
+            d.count[TYPEID_GAMEOBJECT & 7], uint32(d.ns[TYPEID_GAMEOBJECT & 7] / 1000000),
+            d.count[TYPEID_DYNAMICOBJECT & 7], uint32(d.ns[TYPEID_DYNAMICOBJECT & 7] / 1000000),
+            d.over1ms, d.over10ms, d.over100ms, d.respawned);
+
+        std::vector<std::pair<uint64, std::pair<uint32, uint64>>> entries(d.byEntry.begin(), d.byEntry.end());
+        std::sort(entries.begin(), entries.end(), [](auto const& a, auto const& b) { return a.second.second > b.second.second; });
+        std::string top;
+        for (size_t i = 0; i < entries.size() && i < 8; ++i)
+        {
+            char line[128];
+            snprintf(line, sizeof(line), " %s %u x%u %ums;", CellDiagTypeName(uint8(entries[i].first >> 32)),
+                uint32(entries[i].first & 0xFFFFFFFFull), entries[i].second.first, uint32(entries[i].second.second / 1000000));
+            top += line;
+        }
+        sLog.out(LOG_PERFORMANCE, "CELLDIAG map %u top entries by total time (%u distinct):%s", mapId, uint32(entries.size()), top.c_str());
+
+        std::sort(d.slowest.begin(), d.slowest.end(), [](CellDiagObject const& a, CellDiagObject const& b) { return a.us > b.us; });
+        std::string slow;
+        for (CellDiagObject const& object : d.slowest)
+        {
+            char line[160];
+            snprintf(line, sizeof(line), " %s %u guid %u %.1fms at %.0f %.0f;", CellDiagTypeName(object.typeId),
+                object.entry, object.guidLow, object.us / 1000.0f, object.x, object.y);
+            slow += line;
+        }
+        sLog.out(LOG_PERFORMANCE, "CELLDIAG map %u slowest objects:%s", mapId, slow.c_str());
+    }
+}
+// ---------------------------------------------------------------------------
+
 inline void Map::UpdateCellsAroundObject(uint32 now, uint32 diff, WorldObject const* object)
 {
     if (!object || !object->IsInWorld() || !object->IsPositionValid())
@@ -726,6 +921,16 @@ inline void Map::UpdateCellsAroundObject(uint32 now, uint32 diff, WorldObject co
                 CellPair pair(x, y);
                 Cell cell(pair);
                 cell.SetNoCreate();
+                if (t_cellDiag.on) // diag/cell-update-stall
+                {
+                    DiagObjectUpdater diagUpdater(diff, now);
+                    TypeContainerVisitor<DiagObjectUpdater, GridTypeMapContainer  > diag_grid_update(diagUpdater);
+                    TypeContainerVisitor<DiagObjectUpdater, WorldTypeMapContainer > diag_world_update(diagUpdater);
+                    ++t_cellDiag.cells;
+                    Visit(cell, diag_grid_update);
+                    Visit(cell, diag_world_update);
+                    continue;
+                }
                 Visit(cell, grid_object_update);
                 Visit(cell, world_object_update);
             }
@@ -836,11 +1041,20 @@ inline void Map::UpdateCells(uint32 map_diff)
         return;
     _lastCellsUpdate = now;
 
+    // diag/cell-update-stall: time the two steps, and every object when on.
+    uint32 const diagSlowMs = IsContinent() ? CellDiagSlowMs() : 0;
+    if (diagSlowMs)
+        t_cellDiag.Reset(true);
+    auto const diagStart = std::chrono::steady_clock::now();
+
     /// update active cells around players and active objects
     if (IsContinent() && m_cellThreads->status() == ThreadPool::Status::READY)
         UpdateActiveCellsAsynch(now, diff);
     else
         UpdateActiveCellsSynch(now, diff);
+
+    auto const diagCellsDone = std::chrono::steady_clock::now();
+    uint32 const diagMotionUnits = uint32(unitsMvtUpdate.size());
 
     if (IsContinent() && m_motionThreads->status() == ThreadPool::Status::READY && !unitsMvtUpdate.empty())
     {
@@ -852,6 +1066,16 @@ inline void Map::UpdateCells(uint32 map_diff)
         m_motionThreads->processWorkload().wait();
     }
     unitsMvtUpdate.clear();
+
+    if (diagSlowMs)
+    {
+        t_cellDiag.on = false;
+        auto const diagEnd = std::chrono::steady_clock::now();
+        uint32 const cellsMs = uint32(std::chrono::duration_cast<std::chrono::milliseconds>(diagCellsDone - diagStart).count());
+        uint32 const motionMs = uint32(std::chrono::duration_cast<std::chrono::milliseconds>(diagEnd - diagCellsDone).count());
+        if (cellsMs + motionMs >= diagSlowMs)
+            CellDiagReport(GetId(), cellsMs, motionMs, diagMotionUnits);
+    }
 }
 
 
