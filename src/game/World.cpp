@@ -2593,9 +2593,50 @@ void TotalMoneyCallback(QueryResult* result, uint32 money)
 
 
 /// Update the World !
+// ---------------------------------------------------------------------------
+// diag/core-tick-profile: TEMPORARY diagnostics, not for merging.
+// With Diag.CoreProfile.IntervalSec > 0 in mangosd.conf World::Update adds up
+// how long each of its parts took and writes one "COREPROF world" line to
+// perf.log per interval: the average per tick in ms. "maps" is the wall time
+// of the map system (the continents run on their own threads meanwhile, see
+// the "COREPROF map" lines); "scripts" is the world scripts' OnUpdate, which
+// is where a bot module does its work.
+namespace
+{
+    uint32 CoreProfileIntervalMs()
+    {
+        static uint32 const ms = uint32(std::max(0, sConfig.GetIntDefault("Diag.CoreProfile.IntervalSec", 0))) * 1000;
+        return ms;
+    }
+
+    struct WorldProfile
+    {
+        enum { PRE, SESSIONS, MAPS, MANAGERS, ASYNCWAIT, RESULTS, MISC, SCRIPTS, SECTIONS };
+        uint64 us[SECTIONS] = {};
+        uint64 totalUs = 0;
+        uint32 maxUs = 0;
+        uint32 ticks = 0;
+        std::chrono::steady_clock::time_point windowStart = std::chrono::steady_clock::now();
+    };
+
+    WorldProfile g_worldProfile;   // world thread only
+}
+
 void World::Update(uint32 diff)
 {
     XScopeStatTimer ScopeStatTimer(sPerfMonitor.WorldTick);
+
+    bool const diagProf = CoreProfileIntervalMs() != 0;
+    auto const diagProfStart = std::chrono::steady_clock::now();
+    auto diagProfLast = diagProfStart;
+    auto diagProfMark = [&](int section)
+    {
+        if (!diagProf)
+            return;
+        auto const now = std::chrono::steady_clock::now();
+        g_worldProfile.us[section] += uint64(std::chrono::duration_cast<std::chrono::microseconds>(now - diagProfLast).count());
+        diagProfLast = now;
+    };
 
     ///- Update the different timers
     for (auto& timer : m_timers)
@@ -2636,7 +2677,9 @@ void World::Update(uint32 diff)
     }
 
     /// <li> Handle session updates
+    diagProfMark(WorldProfile::PRE);
     UpdateSessions(diff);
+    diagProfMark(WorldProfile::SESSIONS);
     m_canProcessAsyncPackets = true;
 
     /// <li> Update uptime table
@@ -2671,6 +2714,7 @@ void World::Update(uint32 diff)
 
     sTransportMgr.Update(diff);
     sMapMgr.Update(diff);
+    diagProfMark(WorldProfile::MAPS);
     sBattleGroundMgr.Update(diff);
     sLFGMgr.Update(diff);
     sLFTMgr.Update(diff);
@@ -2689,6 +2733,7 @@ void World::Update(uint32 diff)
         }
     }
 
+    diagProfMark(WorldProfile::MANAGERS);
     uint32 asyncWaitBegin = WorldTimer::getMSTime();
     if (job.valid())
         job.wait();
@@ -2703,6 +2748,7 @@ void World::Update(uint32 diff)
     }
 #endif
 
+    diagProfMark(WorldProfile::ASYNCWAIT);
     updateMapSystemTime = WorldTimer::getMSTimeDiffToNow(updateMapSystemTime);
     if (getConfig(CONFIG_UINT32_PERFLOG_SLOW_MAPSYSTEM_UPDATE) && updateMapSystemTime > getConfig(CONFIG_UINT32_PERFLOG_SLOW_MAPSYSTEM_UPDATE))
         sLog.out(LOG_PERFORMANCE, "Update map system: %ums [%ums for async]", updateMapSystemTime, WorldTimer::getMSTimeDiffToNow(asyncWaitBegin));
@@ -2718,6 +2764,7 @@ void World::Update(uint32 diff)
     uint32 asyncQueriesTime = WorldTimer::getMSTime();
     UpdateResultQueue();
     asyncQueriesTime = WorldTimer::getMSTimeDiffToNow(asyncQueriesTime);
+    diagProfMark(WorldProfile::RESULTS);
     if (getConfig(CONFIG_UINT32_PERFLOG_SLOW_ASYNC_QUERIES) && asyncQueriesTime > getConfig(CONFIG_UINT32_PERFLOG_SLOW_ASYNC_QUERIES))
         sLog.out(LOG_PERFORMANCE, "Update async queries: %ums", asyncQueriesTime);
 
@@ -2853,10 +2900,33 @@ void World::Update(uint32 diff)
     // before UpdateSessions, sMapMgr, sBattleGroundMgr and sLFTMgr had run, so every
     // module tick decided on the PREVIOUS tick's world -- a module may hold several
     // WorldScripts and was steering sixty crews on stale positions.
+    diagProfMark(WorldProfile::MISC);
     ScriptRegistry<WorldScript>::ForEachEnabledHook(WORLDHOOK_ON_UPDATE, [&](WorldScript* script)
     {
         script->OnUpdate(diff);
     });
+
+    if (diagProf)
+    {
+        diagProfMark(WorldProfile::SCRIPTS);
+        WorldProfile& prof = g_worldProfile;
+        uint32 const us = uint32(std::chrono::duration_cast<std::chrono::microseconds>(diagProfLast - diagProfStart).count());
+        prof.totalUs += us;
+        prof.maxUs = std::max(prof.maxUs, us);
+        ++prof.ticks;
+        uint32 const windowMs = uint32(std::chrono::duration_cast<std::chrono::milliseconds>(diagProfLast - prof.windowStart).count());
+        if (windowMs >= CoreProfileIntervalMs())
+        {
+            double const n = double(prof.ticks) * 1000.0;
+            sLog.out(LOG_PERFORMANCE, "COREPROF world: %u ticks in %.1f s (%.2f ms wall per tick), %u sessions | update avg %.2f ms, max %.1f ms | pre %.2f | sessions %.2f | maps %.2f | managers %.2f | asyncwait %.2f | results %.2f | misc %.2f | scripts %.2f",
+                prof.ticks, windowMs / 1000.0, double(windowMs) / prof.ticks, uint32(m_sessions.size()),
+                prof.totalUs / n, prof.maxUs / 1000.0,
+                prof.us[WorldProfile::PRE] / n, prof.us[WorldProfile::SESSIONS] / n, prof.us[WorldProfile::MAPS] / n,
+                prof.us[WorldProfile::MANAGERS] / n, prof.us[WorldProfile::ASYNCWAIT] / n, prof.us[WorldProfile::RESULTS] / n,
+                prof.us[WorldProfile::MISC] / n, prof.us[WorldProfile::SCRIPTS] / n);
+            prof = WorldProfile();
+        }
+    }
 }
 
 /// Send a packet to all players (except self if mentioned)
