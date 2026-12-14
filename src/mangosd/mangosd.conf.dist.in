@@ -263,6 +263,16 @@ MapUpdate.MinGridActivationDistance = 57
 # With many bots a value near 100 saves most of the continents' update time; creatures
 # farther than this from every player and bot stand still until someone comes near.
 MapUpdate.HeadlessGridActivationDistance = 0
+
+# MapUpdate.ActiveObjectGridActivationDistance
+# Yards around an active object that is not a player (mostly the creatures of patrol
+# formations) inside which creatures and objects of a continent are kept updated.
+# 0 = the full grid activation distance, as for a player. A value below one cell (67)
+# counts as one cell. A creature in combat or controlled by a player always gets the full
+# distance. Read once at startup. With many bots and MapUpdate.HeadlessGridActivationDistance
+# set, the same value here (for example 100) stops the patrols from keeping most of a
+# continent updating for nobody.
+MapUpdate.ActiveObjectGridActivationDistance = 0
 MapUpdate.ReduceVisDist.Tick = 190
 MapUpdate.IncreaseVisDist.Tick = 130
 MapUpdate.MinVisibilityDistance = 55
