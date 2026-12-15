@@ -98,6 +98,9 @@ namespace MMAP
             // Tiles each side whose model spawns are loaded with a tile, so a WMO listed only in a
             // neighbouring tile still lands in this one (2: a model up to about two tiles across).
             static int const kNeighbourModelTiles = 2;
+            // Yards around a tile within which a model's bounds still count as reaching it (the
+            // Recast border is a few yards; this is wider to be safe).
+            static constexpr float kModelMargin = 20.0f;
             bool loadVMap(uint32 mapID, uint32 tileX, uint32 tileY, MeshData& meshData);
             void unloadVMap(uint32 mapID, uint32 tileX, uint32 tileY);
             void loadOffMeshConnections(uint32 mapID, uint32 tileX, uint32 tileY, MeshData& meshData, const char* offMeshFilePath);

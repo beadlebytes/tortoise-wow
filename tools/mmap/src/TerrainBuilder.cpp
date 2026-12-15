@@ -620,6 +620,12 @@ namespace MMAP
         int mapTrisCount = meshData.solidTris.size();
         meshData.vmapFirstTriangle = meshData.solidTris.size() / 3;
 
+        // The tile's box in Recast coordinates (x = 32 grids - world y, z = 32 grids - world x), as
+        // MapBuilder::getTileBounds gives it, widened by kModelMargin for the tile border.
+        float const tileMinX = (31 - int(tileX)) * GRID_SIZE - kModelMargin, tileMaxX = (32 - int(tileX)) * GRID_SIZE + kModelMargin;
+        float const tileMinZ = (31 - int(tileY)) * GRID_SIZE - kModelMargin, tileMaxZ = (32 - int(tileY)) * GRID_SIZE + kModelMargin;
+        uint32 modelsKept = 0, modelsAway = 0;
+
         /// Add models to terrain
         for (uint32 i = 0; i < count; ++i)
         {
@@ -629,6 +635,23 @@ namespace MMAP
             std::shared_ptr<WorldModel> worldModel = instance.getWorldModel();
             if (!worldModel)
                 continue;
+
+            // Only models whose bounds reach this tile: the tiles around are loaded for the large
+            // ones, and the rest of their models would only be rasterised and clipped away.
+            // iBound is in the same frame as iPos; a vertex ends up at Recast
+            // (32 grids - y, z, 32 grids - x) of that frame (see transform and copyVertices).
+            if (tileX < 64 && tileY < 64)
+            {
+                G3D::AABox const& bound = instance.getBounds();
+                float const modelMinX = 32 * GRID_SIZE - bound.high().y, modelMaxX = 32 * GRID_SIZE - bound.low().y;
+                float const modelMinZ = 32 * GRID_SIZE - bound.high().x, modelMaxZ = 32 * GRID_SIZE - bound.low().x;
+                if (modelMaxX < tileMinX || modelMinX > tileMaxX || modelMaxZ < tileMinZ || modelMinZ > tileMaxZ)
+                {
+                    ++modelsAway;
+                    continue;
+                }
+            }
+            ++modelsKept;
 
             vector<GroupModel> groupModels;
             worldModel->getGroupModels(groupModels);
@@ -913,6 +936,8 @@ namespace MMAP
                     meshData.solidTris[i*3+j] = 0;
         }
         delete [] terrainInsideModelsVerts;
+        if (tileX < 64 && tileY < 64)
+            printf("[Map %03u] [%02u,%02u]: %u models kept, %u away from the tile\n", mapID, tileX, tileY, modelsKept, modelsAway);
         return true;
     }
     void TerrainBuilder::unloadVMap(uint32 mapID, uint32 tileX, uint32 tileY)
