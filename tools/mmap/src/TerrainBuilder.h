@@ -95,6 +95,9 @@ namespace MMAP
             ~TerrainBuilder();
 
             void loadMap(uint32 mapID, uint32 tileX, uint32 tileY, MeshData& meshData);
+            // Tiles each side whose model spawns are loaded with a tile, so a WMO listed only in a
+            // neighbouring tile still lands in this one (2: a model up to about two tiles across).
+            static int const kNeighbourModelTiles = 2;
             bool loadVMap(uint32 mapID, uint32 tileX, uint32 tileY, MeshData& meshData);
             void unloadVMap(uint32 mapID, uint32 tileX, uint32 tileY);
             void loadOffMeshConnections(uint32 mapID, uint32 tileX, uint32 tileY, MeshData& meshData, const char* offMeshFilePath);

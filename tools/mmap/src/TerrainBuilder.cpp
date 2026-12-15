@@ -589,6 +589,19 @@ namespace MMAP
     {
         m_mapId = mapID;
         VMAPLoadResult result = vmapManager.loadMap("vmaps", mapID, tileX, tileY);
+        // vmap_assembler lists a model spawn only in the tile(s) whose ADT the extractor took it
+        // from, so a large WMO (Stormwind.wmo) is missing from other tiles it covers, and their
+        // navmesh got no floor there. Load the tiles around too: the model then appears in every
+        // tile it overlaps, and Recast drops the triangles outside this tile's bounds.
+        if (tileX < 64 && tileY < 64)
+            for (int dx = -kNeighbourModelTiles; dx <= kNeighbourModelTiles; ++dx)
+                for (int dy = -kNeighbourModelTiles; dy <= kNeighbourModelTiles; ++dy)
+                {
+                    int const x = int(tileX) + dx, y = int(tileY) + dy;
+                    if ((dx || dy) && x >= 0 && y >= 0 && x < 64 && y < 64 &&
+                        vmapManager.loadMap("vmaps", mapID, x, y) == VMAP_LOAD_RESULT_OK && result != VMAP_LOAD_RESULT_OK)
+                        result = VMAP_LOAD_RESULT_OK;
+                }
         InstanceTreeMap instanceTrees;
         vmapManager.getInstanceMapTree(instanceTrees);
         ModelInstance* models = nullptr;
@@ -599,7 +612,7 @@ namespace MMAP
 
         if (result == VMAP_LOAD_RESULT_ERROR || !instanceTrees[mapID] || !models)
         {
-            vmapManager.unloadMap(mapID, tileX, tileY);
+            unloadVMap(mapID, tileX, tileY);
             return false;
         }
 
@@ -905,6 +918,14 @@ namespace MMAP
     void TerrainBuilder::unloadVMap(uint32 mapID, uint32 tileX, uint32 tileY)
     {
         vmapManager.unloadMap(mapID, tileX, tileY);
+        if (tileX < 64 && tileY < 64) // the same tiles loadVMap loaded
+            for (int dx = -kNeighbourModelTiles; dx <= kNeighbourModelTiles; ++dx)
+                for (int dy = -kNeighbourModelTiles; dy <= kNeighbourModelTiles; ++dy)
+                {
+                    int const x = int(tileX) + dx, y = int(tileY) + dy;
+                    if ((dx || dy) && x >= 0 && y >= 0 && x < 64 && y < 64)
+                        vmapManager.unloadMap(mapID, x, y);
+                }
     }
 
     /**************************************************************************/
