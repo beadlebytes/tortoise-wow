@@ -87,7 +87,7 @@ void filterWalkableLowHeightSpansWith(rcHeightfield& filter, rcHeightfield& out,
         {
             for (rcSpan* spanOut = out.spans[x + y * w]; spanOut; spanOut = spanOut->next)
                 for (rcSpan* spanFilter = filter.spans[x + y * w]; spanFilter; spanFilter = spanFilter->next)
-                    if (spanOut->area == AREA_GROUND) // No steep slopes here.
+                    if (spanOut->area == AREA_GROUND || spanOut->area == AREA_STEEP_SLOPE)
                     {
                         const int bot = (int)(spanOut->smax);
                         const int top = (int)(spanFilter->smin);
@@ -97,9 +97,11 @@ void filterWalkableLowHeightSpansWith(rcHeightfield& filter, rcHeightfield& out,
                         const bool openToSurface = !spanOut->next || (int)(spanOut->next->smin) >= top;
                         if ((top - bot) >= 0 && ((top - bot) <= max || openToSurface))
                         {
+                            // Fully under the surface, a unit swims, so steep floor is water
+                            // too. Shallow steep floor stays steep (no wading up a bank).
                             if ((top - bot) >= min)
                                 spanOut->area = spanFilter->area;
-                            else if (spanFilter->area == AREA_WATER)
+                            else if (spanOut->area == AREA_GROUND && spanFilter->area == AREA_WATER)
                                 spanOut->area = AREA_WATER_TRANSITION;
                         }
                     }
