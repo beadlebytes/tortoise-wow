@@ -232,8 +232,13 @@ namespace MMAP
                 }
                 else
                 {
+                    // The extractor writes MAP_LIQUID_NO_TYPE when the whole grid holds one
+                    // liquid type (open sea, a big lake) and keeps that type in the header.
+                    // The type is known, so the grid's liquid must be kept: without this,
+                    // every such grid lost its water and its seabed was meshed as ground.
                     std::fill_n(&liquid_entry[0][0], 16 * 16, lheader.liquidType);
                     std::fill_n(&liquid_flags[0][0], 16 * 16, lheader.liquidFlags);
+                    liquid_type_loaded = true;
                 }
 
                 if (!(lheader.flags & MAP_LIQUID_NO_HEIGHT))

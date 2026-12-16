@@ -91,7 +91,11 @@ void filterWalkableLowHeightSpansWith(rcHeightfield& filter, rcHeightfield& out,
                     {
                         const int bot = (int)(spanOut->smax);
                         const int top = (int)(spanFilter->smin);
-                        if ((top - bot) <= max && (top - bot) >= 0)
+                        // Deeper than max, the floor still takes the liquid's area when
+                        // nothing solid lies between it and the surface: open sea or lake
+                        // floor, not a cave or building under the water.
+                        const bool openToSurface = !spanOut->next || (int)(spanOut->next->smin) >= top;
+                        if ((top - bot) >= 0 && ((top - bot) <= max || openToSurface))
                         {
                             if ((top - bot) >= min)
                                 spanOut->area = spanFilter->area;
