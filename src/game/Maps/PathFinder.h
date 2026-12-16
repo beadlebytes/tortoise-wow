@@ -86,6 +86,9 @@ class PathInfo
         void CutPathWithDynamicLoS();
         float Length() const;
         void ExcludeSteepSlopes() { m_filter.setExcludeFlags(NAV_STEEP_SLOPES); }
+        // A per-area travel cost for this finder's queries (detour default 1.0): a caller can make a slow
+        // surface such as deep water cost more than its length, so routes take it only when land is much longer.
+        void SetAreaCost(int area, float cost) { m_filter.setAreaCost(area, cost); }
         static dtPolyRef FindWalkPoly(dtNavMeshQuery const* query, float const* pointYZX, dtQueryFilter const& filter, float* closestPointYZX, float zSearchDist = 10.0f);
         void SetTransport(Transport* t) { m_transport = t; }
         Transport* GetTransport() const { return m_transport; }
