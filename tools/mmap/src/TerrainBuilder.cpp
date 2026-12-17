@@ -1097,7 +1097,9 @@ namespace MMAP
                 meshData.offMeshConnectionRads.append(size);       // agent size equivalent
                 // can be used same way as polygon flags
                 meshData.offMeshConnectionsAreas.append((unsigned char)0xFF);
-                meshData.offMeshConnectionsFlags.append((unsigned short)0xFF);  // all movement masks can make this path
+                // All movement masks can make this path, except the steep-slope bit: a path query that excludes
+                // NAV_STEEP_SLOPES (the bots' strict step does) would otherwise treat every link as closed.
+                meshData.offMeshConnectionsFlags.append((unsigned short)(0xFF & ~NAV_STEEP_SLOPES));
             }
 
         }
