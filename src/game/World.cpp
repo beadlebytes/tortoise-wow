@@ -36,6 +36,7 @@
 #include "WorldPacket.h"
 #include "Weather.h"
 #include "Player.h"
+#include <atomic>
 #include "AccountMgr.h"
 #include "AuctionHouseMgr.h"
 #include "ObjectMgr.h"
@@ -155,11 +156,12 @@ CompanionManager sCompanionMgr;
 MountManager sMountMgr;
 ToyManager sToyMgr;
 
-/// World constructor
 // Instance.HeadlessSessionsUnlimited (LoadConfigSettingsFromFile; read by Player::CheckInstanceCount and
-// Player::AddInstanceEnterTime).
-bool g_instanceHeadlessSessionsUnlimited = false;
+// Player::AddInstanceEnterTime on the map-update threads, written by a config reload on the world thread: atomic,
+// relaxed is enough for one flag).
+std::atomic<bool> g_instanceHeadlessSessionsUnlimited{false};
 
+/// World constructor
 World::World():
     m_playerLimit(0),
     m_allowMovement(true),
@@ -1193,8 +1195,9 @@ void World::LoadConfigSettingsFromFile(bool reload)
     // Instance.HeadlessSessionsUnlimited: a headless session (SessionTransport::Headless, no client) is exempt from
     // the hourly instance limit (MAX_INSTANCE_PER_ACCOUNT_PER_HOUR) and its entries are not counted for its account.
     // A plain global, read in Player.cpp, so World.h stays unchanged. Read at start and at each config reload.
-    g_instanceHeadlessSessionsUnlimited = sConfig.GetBoolDefault("Instance.HeadlessSessionsUnlimited", false);
-    if (g_instanceHeadlessSessionsUnlimited)
+    bool const headlessUnlimited = sConfig.GetBoolDefault("Instance.HeadlessSessionsUnlimited", false);
+    g_instanceHeadlessSessionsUnlimited.store(headlessUnlimited, std::memory_order_relaxed);
+    if (headlessUnlimited)
         sLog.outString("Instance.HeadlessSessionsUnlimited = 1: headless sessions are exempt from the hourly instance limit (%u per account) and are not counted toward it",
             uint32(MAX_INSTANCE_PER_ACCOUNT_PER_HOUR));
 

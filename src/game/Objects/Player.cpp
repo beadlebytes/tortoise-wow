@@ -73,6 +73,7 @@
 #include "MovementPacketSender.h"
 #include "miscellaneous/feature_transmog.h"
 #include "Config/Config.h"
+#include <atomic>
 #include "ZoneScript.h"
 #include "ZoneScriptMgr.h"
 #include "PlayerAI.h"
@@ -19186,11 +19187,11 @@ void Player::SendResetInstanceFailed(uint32 reason, uint32 MapId) const
 // Instance.HeadlessSessionsUnlimited (World.cpp): a headless session (SessionTransport::Headless, no client) is
 // exempt from the hourly limit, as a GameMaster is, and its entries are not counted for its account, so a headless
 // character never uses up the allowance of a client-driven character of the same account.
-extern bool g_instanceHeadlessSessionsUnlimited;
+extern std::atomic<bool> g_instanceHeadlessSessionsUnlimited;
 
 static bool InstanceLimitExempt(WorldSession const* session)
 {
-    return g_instanceHeadlessSessionsUnlimited && session && session->IsHeadless();
+    return g_instanceHeadlessSessionsUnlimited.load(std::memory_order_relaxed) && session && session->IsHeadless();
 }
 
 /** Implementation of hourly maximum instances per account */
