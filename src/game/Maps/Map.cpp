@@ -20,6 +20,9 @@
  */
 
 #include "Map.h"
+#include <chrono>
+#include <mutex>
+#include <unordered_map>
 #include "Config/Config.h"
 #include "MapManager.h"
 #include "Player.h"
@@ -1044,11 +1047,71 @@ namespace
 
     // One per continent; a continent is updated by one thread at a time.
     MapProfile g_mapProfile[2];
+
+    // The other maps (dungeon, raid and battleground copies): the whole of
+    // Map::Update, one "COREPROF inst" line per copy and interval. Copies are
+    // updated on several threads, so the table has a lock (taken once per
+    // update of such a map, and only while the profile is on).
+    struct InstProfile
+    {
+        uint64 totalUs = 0;
+        uint32 maxUs = 0;
+        uint32 updates = 0;
+        uint64 players = 0;
+        std::chrono::steady_clock::time_point windowStart = std::chrono::steady_clock::now();
+    };
+    std::mutex g_instProfileLock;
+    std::unordered_map<uint64, InstProfile> g_instProfile;
+
+    struct InstProfileScope
+    {
+        InstProfileScope(bool on, uint32 mapId, uint32 instanceId, uint32 players)
+            : m_on(on), m_mapId(mapId), m_instanceId(instanceId), m_players(players),
+              m_start(std::chrono::steady_clock::now()) {}
+        ~InstProfileScope()
+        {
+            if (!m_on)
+                return;
+            auto const now = std::chrono::steady_clock::now();
+            uint32 const us = uint32(std::chrono::duration_cast<std::chrono::microseconds>(now - m_start).count());
+            InstProfile done;
+            bool report = false;
+            {
+                std::lock_guard<std::mutex> guard(g_instProfileLock);
+                uint64 const key = (uint64(m_mapId) << 32) | m_instanceId;
+                InstProfile& prof = g_instProfile[key];
+                prof.totalUs += us;
+                prof.maxUs = std::max(prof.maxUs, us);
+                prof.players += m_players;
+                ++prof.updates;
+                if (uint32(std::chrono::duration_cast<std::chrono::milliseconds>(now - prof.windowStart).count()) >= CoreProfileIntervalMs())
+                {
+                    done = prof;
+                    report = true;
+                    // Erased, not reset: a copy that is gone leaves nothing behind.
+                    g_instProfile.erase(key);
+                }
+            }
+            if (report)
+                sLog.out(LOG_PERFORMANCE, "COREPROF inst map %u instance %u: %u updates in %.1f s, %u players | avg %.3f ms, max %.1f ms, total %.1f ms",
+                    m_mapId, m_instanceId, done.updates,
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now - done.windowStart).count() / 1000.0,
+                    uint32(done.players / done.updates), done.totalUs / (double(done.updates) * 1000.0),
+                    done.maxUs / 1000.0, done.totalUs / 1000.0);
+        }
+        bool m_on;
+        uint32 m_mapId;
+        uint32 m_instanceId;
+        uint32 m_players;
+        std::chrono::steady_clock::time_point m_start;
+    };
 }
 
 void Map::Update(uint32 t_diff)
 {
     bool const diagProf = GetId() < 2 && IsContinent() && CoreProfileIntervalMs() != 0;
+    InstProfileScope const diagInstProf(!IsContinent() && CoreProfileIntervalMs() != 0, GetId(), GetInstanceId(),
+        m_mapRefManager.getSize());
     auto const diagProfStart = std::chrono::steady_clock::now();
     auto diagProfLast = diagProfStart;
     auto diagProfMark = [&](int section)
