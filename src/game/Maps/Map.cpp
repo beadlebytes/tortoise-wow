@@ -1088,7 +1088,7 @@ namespace
                 {
                     done = prof;
                     report = true;
-                    // Erased, not reset: a copy that is gone leaves nothing behind.
+                    // Erased, not reset. A copy that unloads before its window ends keeps its entry until restart (bounded, diag only).
                     g_instProfile.erase(key);
                 }
             }
