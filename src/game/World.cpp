@@ -156,6 +156,10 @@ MountManager sMountMgr;
 ToyManager sToyMgr;
 
 /// World constructor
+// Instance.HeadlessSessionsUnlimited (LoadConfigSettingsFromFile; read by Player::CheckInstanceCount and
+// Player::AddInstanceEnterTime).
+bool g_instanceHeadlessSessionsUnlimited = false;
+
 World::World():
     m_playerLimit(0),
     m_allowMovement(true),
@@ -1186,6 +1190,13 @@ void World::LoadConfigSettingsFromFile(bool reload)
     setConfig(CONFIG_BOOL_INSTANCE_IGNORE_RAID,  "Instance.IgnoreRaid", false);
     setConfig(CONFIG_UINT32_INSTANCE_RESET_TIME_HOUR, "Instance.ResetTimeHour", 4);
     setConfig(CONFIG_UINT32_INSTANCE_UNLOAD_DELAY,    "Instance.UnloadDelay", 30 * MINUTE * IN_MILLISECONDS);
+    // Instance.HeadlessSessionsUnlimited: a headless session (SessionTransport::Headless, no client) is exempt from
+    // the hourly instance limit (MAX_INSTANCE_PER_ACCOUNT_PER_HOUR) and its entries are not counted for its account.
+    // A plain global, read in Player.cpp, so World.h stays unchanged. Read at start and at each config reload.
+    g_instanceHeadlessSessionsUnlimited = sConfig.GetBoolDefault("Instance.HeadlessSessionsUnlimited", false);
+    if (g_instanceHeadlessSessionsUnlimited)
+        sLog.outString("Instance.HeadlessSessionsUnlimited = 1: headless sessions are exempt from the hourly instance limit (%u per account) and are not counted toward it",
+            uint32(MAX_INSTANCE_PER_ACCOUNT_PER_HOUR));
 
     setConfig(CONFIG_UINT32_MAX_PRIMARY_TRADE_SKILL, "MaxPrimaryTradeSkill", 2);
     setConfigMinMax(CONFIG_UINT32_MIN_PETITION_SIGNS, "MinPetitionSigns", 9, 0, 9);

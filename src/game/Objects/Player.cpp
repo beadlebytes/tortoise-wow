@@ -19183,14 +19183,27 @@ void Player::SendResetInstanceFailed(uint32 reason, uint32 MapId) const
     GetSession()->SendPacket(&data);
 }
 
+// Instance.HeadlessSessionsUnlimited (World.cpp): a headless session (SessionTransport::Headless, no client) is
+// exempt from the hourly limit, as a GameMaster is, and its entries are not counted for its account, so a headless
+// character never uses up the allowance of a client-driven character of the same account.
+extern bool g_instanceHeadlessSessionsUnlimited;
+
+static bool InstanceLimitExempt(WorldSession const* session)
+{
+    return g_instanceHeadlessSessionsUnlimited && session && session->IsHeadless();
+}
+
 /** Implementation of hourly maximum instances per account */
 bool Player::CheckInstanceCount(uint32 instanceId) const
 {
-    return IsGameMaster() || sAccountMgr.CheckInstanceCount(GetSession()->GetAccountId(), instanceId, MAX_INSTANCE_PER_ACCOUNT_PER_HOUR);
+    return IsGameMaster() || InstanceLimitExempt(GetSession()) ||
+        sAccountMgr.CheckInstanceCount(GetSession()->GetAccountId(), instanceId, MAX_INSTANCE_PER_ACCOUNT_PER_HOUR);
 }
 
 void Player::AddInstanceEnterTime(uint32 instanceId, time_t enterTime) const
 {
+    if (InstanceLimitExempt(GetSession()))
+        return;
     sAccountMgr.AddInstanceEnterTime(GetSession()->GetAccountId(), instanceId, enterTime);
 }
 

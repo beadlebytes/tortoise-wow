@@ -765,6 +765,13 @@ Instance.ResetTimeHour = 4
 
 Instance.UnloadDelay = 1800000
 
+# Instance.HeadlessSessionsUnlimited. Exempt headless sessions (characters with no game client, such as a module's
+# bots) from the hourly instance limit (5 per account), as GameMasters are, and don't count their entries toward
+# their account's limit. 0 = the limit applies to every session (default); 1 = headless sessions are exempt.
+# Logged at start when on.
+
+Instance.HeadlessSessionsUnlimited = 0
+
 # Item.InstantSaveQuality. Save character inventory instantly on receiving item of this quality or higher.
 
 Item.InstantSaveQuality = 4
