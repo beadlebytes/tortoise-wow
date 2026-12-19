@@ -71,6 +71,8 @@
 #include <optional>
 #include <stdarg.h>
 #include "SuspiciousStatisticMgr.h"
+
+void NoteContinentTargetDied(uint64 creatureGuid); // K-8 diag, Map.cpp
 #include "PerfStats.h"
 
 float baseMoveSpeed[MAX_MOVE_TYPE] =
@@ -7906,6 +7908,13 @@ void Unit::SetDeathState(DeathState s)
 {
     if (s != ALIVE && s != JUST_ALIVED)
     {
+        // K-8 diag: the creatures that hold this unit on their threat list leave combat because it died (they won).
+        if (s == JUST_DIED && GetMapId() < 2)
+            for (HostileReference* ref = m_HostileRefManager.getFirst(); ref; ref = ref->next())
+                if (Unit* source = ref->getSourceUnit())
+                    if (source->IsCreature())
+                        NoteContinentTargetDied(source->GetObjectGuid().GetRawValue());
+
         // should be before combat stop so threat is transferred in case of MC
         if (s == JUST_DIED)
             RemoveCharmAuras(AURA_REMOVE_BY_DEATH);

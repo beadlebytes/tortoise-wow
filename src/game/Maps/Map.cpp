@@ -67,7 +67,10 @@
 #include "Logging/DatabaseLogger.hpp"
 #include "PerfStats.h"
 #include "Config/Config.h"
+#include "FarCellPolicy.h"
 #include <chrono>
+#include <unordered_map>
+#include <unordered_set>
 
 #ifdef ENABLE_ELUNA
 #include "LuaEngine.h"
@@ -1226,15 +1229,50 @@ inline void Map::MarkCellsAroundObject(WorldObject const* object)
     }
 }
 
-// K-8 diag (planner 2026-12-19): creatures on the two continents that went into evade, per COREPROF window: [map][0]
-// leash or target unreachable (Creature::Update), [map][1] no target left (Creature::OnLeaveCombat, alive, not a
-// player's creature). Any thread; printed and cleared with the "COREPROF cell sources" line.
-std::atomic<uint64> g_continentEvades[2][2];
+// K-8 diag (planner 2026-12-19, wow's split): creatures on the two continents that went into evade, per COREPROF
+// window: [map][0] leash or target unreachable (Creature::Update), [map][1] victim died (Creature::OnLeaveCombat after
+// a unit that had it on its threat list died within kTargetDiedMs: it won), [map][2] no target left with its targets
+// alive (OnLeaveCombat otherwise: lost them). OnLeaveCombat counts only living creatures no player owns. Any thread;
+// printed and cleared with the "COREPROF cell sources" line.
+enum ContinentEvade : uint32 { EVADE_LEASH, EVADE_VICTIM_DIED, EVADE_NO_TARGET, EVADE_KINDS };
+std::atomic<uint64> g_continentEvades[2][EVADE_KINDS];
+constexpr uint32 kTargetDiedMs = 10000;
+std::mutex g_targetDiedLock;
+std::unordered_map<uint64, uint32> g_targetDiedAt; // creature guid -> when a unit on its threat list died (T4: locked)
 
-void NoteContinentEvade(uint32 mapId, bool leash)
+void NoteContinentEvade(uint32 mapId) // Creature::Update: leash or unreachable target
 {
     if (mapId < 2)
-        g_continentEvades[mapId][leash ? 0 : 1].fetch_add(1, std::memory_order_relaxed);
+        g_continentEvades[mapId][EVADE_LEASH].fetch_add(1, std::memory_order_relaxed);
+}
+
+void NoteContinentTargetDied(uint64 creatureGuid) // Unit::SetDeathState(JUST_DIED), a continent unit
+{
+    uint32 const now = WorldTimer::getMSTime();
+    std::lock_guard<std::mutex> guard(g_targetDiedLock);
+    if (g_targetDiedAt.size() > 50000)
+    {
+        for (auto itr = g_targetDiedAt.begin(); itr != g_targetDiedAt.end();)
+            itr = WorldTimer::getMSTimeDiff(itr->second, now) > kTargetDiedMs ? g_targetDiedAt.erase(itr) : std::next(itr);
+    }
+    g_targetDiedAt[creatureGuid] = now;
+}
+
+void NoteContinentLeaveCombat(uint32 mapId, uint64 creatureGuid) // Creature::OnLeaveCombat
+{
+    if (mapId >= 2)
+        return;
+    bool died = false;
+    {
+        std::lock_guard<std::mutex> guard(g_targetDiedLock);
+        auto const itr = g_targetDiedAt.find(creatureGuid);
+        if (itr != g_targetDiedAt.end())
+        {
+            died = WorldTimer::getMSTimeDiff(itr->second, WorldTimer::getMSTime()) <= kTargetDiedMs;
+            g_targetDiedAt.erase(itr);
+        }
+    }
+    g_continentEvades[mapId][died ? EVADE_VICTIM_DIED : EVADE_NO_TARGET].fetch_add(1, std::memory_order_relaxed);
 }
 
 namespace
@@ -1281,6 +1319,10 @@ struct FarCellState
 {
     std::bitset<TOTAL_NUMBER_OF_CELLS_PER_MAP * TOTAL_NUMBER_OF_CELLS_PER_MAP> full; // this pass: full-rate cells
     std::bitset<TOTAL_NUMBER_OF_CELLS_PER_MAP * TOTAL_NUMBER_OF_CELLS_PER_MAP> combat; // K-8: headless-combat cells
+    // K-8 (wow's review): the creatures in combat classified as a bot's fight this pass, on the map thread before the
+    // bands (FarRateOf, NoteBotFights); the bands only read it. botFightChecked holds every creature classified.
+    std::unordered_set<Creature const*> botFights;
+    std::unordered_set<Creature const*> botFightChecked;
     std::vector<uint32> lastMs;   // per cell: when its objects were last updated
     std::vector<uint32> lastPass; // per cell: the pass of that update (0 = never)
     uint32 pass = 0;              // counts every cell pass of the continent, on or off
@@ -1367,12 +1409,13 @@ bool HeadlessCombatCreature(Creature const* creature)
     return HeadlessSide(creature) || HeadlessOnlyFight(creature);
 }
 
-// A far cell off its turn that holds a creature in combat or one a player owns or controls updates now. K-8 (k8 set):
-// a creature in combat whose fight is a bot's (HeadlessCombatCreature) no longer forces it; headlessFight notes it.
+// A far cell off its turn that holds a creature in combat or one a player owns or controls updates now. K-8 (botFights
+// set): a creature in combat classified as a bot's fight this pass no longer forces it (headlessFight notes it); one
+// not classified (it entered combat after the marking, or no bot holds it) forces it, as before (fail closed).
 struct FarCellBusyCheck
 {
     bool busy = false;
-    bool k8 = false;
+    std::unordered_set<Creature const*> const* botFights = nullptr;
     bool headlessFight = false;
     template<class T> void Visit(GridRefManager<T>&) {}
     void Visit(CreatureMapType& m)
@@ -1382,7 +1425,7 @@ struct FarCellBusyCheck
             Creature const* creature = itr->getSource();
             if (creature->IsInCombat())
             {
-                if (k8 && HeadlessCombatCreature(creature))
+                if (botFights && botFights->count(creature))
                     headlessFight = true;
                 else
                     busy = true;
@@ -1527,7 +1570,7 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
                     else
                     {
                         FarCellBusyCheck check;
-                        check.k8 = m > 1;
+                        check.botFights = m > 1 ? &farState->botFights : nullptr;
                         TypeContainerVisitor<FarCellBusyCheck, GridTypeMapContainer  > grid_check(check);
                         TypeContainerVisitor<FarCellBusyCheck, WorldTypeMapContainer > world_check(check);
                         Visit(cell, grid_check);
@@ -1718,50 +1761,78 @@ CellSource CellSourceOf(WorldObject const* object, float reach, BotCreatureInfo 
     return CELL_SRC_OTHER;
 }
 
-// K-6: the rate a source's cells keep (see FarCellUpdateEvery): full, far (N), or K-8's combat cadence (M). Without
-// K-8 (k8 false) a bot's fight is full rate, as before. A real player, a viewpoint, and a bot a real player charms or
-// one that looks through something (bind sight) stay full rate.
-enum FarRate : uint8 { FAR_RATE_FAR, FAR_RATE_COMBAT, FAR_RATE_FULL };
-
-FarRate FarRateOf(WorldObject const* object, CellSource source, BotCreatureInfo const& info, bool k8)
+// K-8 (map thread, before the bands): classify a creature in combat once per pass; a bot's fight goes in botFights.
+bool ClassifyBotFight(FarCellState& st, Creature const* creature)
 {
-    if (source == CELL_SRC_PLAYER)
-        return FAR_RATE_FULL;
-    if (object->IsPlayer())
+    if (st.botFights.count(creature))
+        return true;
+    if (!st.botFightChecked.insert(creature).second)
+        return false;
+    if (!HeadlessCombatCreature(creature))
+        return false;
+    st.botFights.insert(creature);
+    return true;
+}
+
+// K-8: the creatures holding a bot (or a bot's creature) in combat on their threat lists, classified on the map
+// thread so the band busy check never walks a threat list.
+void NoteBotFights(FarCellState& st, WorldObject const* object)
+{
+    if (!object->IsPlayer() && !object->IsCreature())
+        return;
+    Unit* const unit = const_cast<Unit*>(static_cast<Unit const*>(object));
+    if (!unit->IsInCombat() || !HeadlessSide(unit))
+        return;
+    for (HostileReference* ref = unit->GetHostileRefManager().getFirst(); ref; ref = ref->next())
+        if (Unit* const source = ref->getSourceUnit())
+            if (source->IsCreature() && source->IsInCombat())
+                ClassifyBotFight(st, static_cast<Creature const*>(source));
+}
+
+// K-6: the rate a source's cells keep (see FarCellUpdateEvery and FarCellPolicy.h): full, far (N), or K-8's combat
+// cadence (M). Without K-8 (st.combatEvery 1) a bot's fight is full rate, as before.
+using FarCellPolicy::FarRate;
+using FarCellPolicy::FAR_RATE_FAR;
+using FarCellPolicy::FAR_RATE_COMBAT;
+using FarCellPolicy::FAR_RATE_FULL;
+
+FarRate FarRateOf(FarCellState& st, WorldObject const* object, CellSource source, BotCreatureInfo const& info)
+{
+    bool const k8 = st.combatEvery > 1;
+    FarCellPolicy::Facts f;
+    f.realPlayer = source == CELL_SRC_PLAYER;
+    f.botCombat = source == CELL_SRC_BOT_COMBAT;
+    f.creatureCombatSource = source == CELL_SRC_CREATURE_COMBAT;
+    f.player = object->IsPlayer();
+    if (f.player)
     {
         Player const* player = static_cast<Player const*>(object);
-        if (player->HasAuraType(SPELL_AURA_BIND_SIGHT) || player->GetCharmerGuid().IsPlayer())
-            return FAR_RATE_FULL;
-        if (source == CELL_SRC_BOT_COMBAT)
-            return k8 ? FAR_RATE_COMBAT : FAR_RATE_FULL;
-        return FAR_RATE_FAR;
+        f.playerLooksOrCharmed = player->HasAuraType(SPELL_AURA_BIND_SIGHT) || player->GetCharmerGuid().IsPlayer();
     }
-    if (const_cast<WorldObject*>(object)->GetViewPoint().hasViewers())
-        return FAR_RATE_FULL;
-    if (!object->IsCreature())
-        return source == CELL_SRC_CREATURE_COMBAT ? FAR_RATE_FULL : FAR_RATE_FAR;
-    Creature const* creature = static_cast<Creature const*>(object);
-    if (creature->IsInCombat()) // K-7: an owned creature in combat is no longer counted as "creature combat"
+    else
     {
-        if (!k8)
-            return FAR_RATE_FULL;
-        if (Player const* owner = creature->GetCharmerOrOwnerPlayerOrPlayerItself())
-            if (owner->HasAuraType(SPELL_AURA_BIND_SIGHT) || owner->GetCharmerGuid().IsPlayer())
-                return FAR_RATE_FULL;
-        return HeadlessCombatCreature(creature) ? FAR_RATE_COMBAT : FAR_RATE_FULL;
+        f.viewers = const_cast<WorldObject*>(object)->GetViewPoint().hasViewers();
+        f.creature = object->IsCreature();
     }
-    if (!creature->GetCharmerOrOwnerGuid().IsPlayer())
-        return FAR_RATE_FAR;
-    // K-7: a headless player's creature has its owner's rate.
-    if (info.owner && info.kind != BCR_OFF)
+    Creature const* const creature = f.creature ? static_cast<Creature const*>(object) : nullptr;
+    if (creature)
     {
-        if (info.owner->HasAuraType(SPELL_AURA_BIND_SIGHT) || info.owner->GetCharmerGuid().IsPlayer())
-            return FAR_RATE_FULL;
-        if (info.owner->IsInCombat())
-            return k8 ? FAR_RATE_COMBAT : FAR_RATE_FULL;
-        return FAR_RATE_FAR;
+        f.inCombat = creature->IsInCombat();
+        f.ownedByPlayer = creature->GetCharmerOrOwnerGuid().IsPlayer();
+        if (f.inCombat && k8)
+        {
+            if (Player const* owner = creature->GetCharmerOrOwnerPlayerOrPlayerItself())
+                f.ownerLooksOrCharmed = owner->HasAuraType(SPELL_AURA_BIND_SIGHT) || owner->GetCharmerGuid().IsPlayer();
+            f.botFight = ClassifyBotFight(st, creature);
+        }
+        if (info.owner && info.kind != BCR_OFF)
+        {
+            f.botOwnerInfo = true;
+            f.botOwnerLooksOrCharmed = info.owner->HasAuraType(SPELL_AURA_BIND_SIGHT) || info.owner->GetCharmerGuid().IsPlayer();
+            f.botOwnerInCombat = info.owner->IsInCombat();
+        }
     }
-    return FAR_RATE_FULL;
+    return FarCellPolicy::Rate(f, k8);
 }
 
 // MarkCellsAroundObject plus, when given, the per-cell kind bits (K-4) and the full-rate cells (K-6); the same reach,
@@ -1790,7 +1861,9 @@ void MarkCellsBySource(Map* map, CellSourceProfile* prof, FarCellState* farState
             }
         }
     }
-    FarRate const rate = farState ? FarRateOf(object, source, info, farState->combatEvery > 1) : FAR_RATE_FAR;
+    FarRate const rate = farState ? FarRateOf(*farState, object, source, info) : FAR_RATE_FAR;
+    if (farState && farState->combatEvery > 1)
+        NoteBotFights(*farState, object);
     uint16 const bit = uint16(1u << source);
     CellArea area = Cell::CalculateCellArea(object->GetPositionX(), object->GetPositionY(), reach);
     for (uint32 x = area.low_bound.x_coord; x <= area.high_bound.x_coord; ++x)
@@ -1863,6 +1936,8 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
             farState = &st;
             st.full.reset();
             st.combat.reset();
+            st.botFights.clear();
+            st.botFightChecked.clear();
             if (st.lastMs.empty())
             {
                 st.lastMs.assign(size_t(TOTAL_NUMBER_OF_CELLS_PER_MAP) * TOTAL_NUMBER_OF_CELLS_PER_MAP, 0);
@@ -2476,13 +2551,15 @@ void Map::Update(uint32 t_diff)
                     src.botReach[BCR_COMBAT_CAPPED] / p, src.botReach[BCR_COMBAT_FULL] / p, src.botReach[BCR_KEPT_FULL] / p,
                     src.botReach[BCR_OFF] / p, src.botPets / p, src.botPetsFar / p);
                 // K-8: per pass over the window, as K-6; the evades are the window's count (not per pass).
-                uint64 const evLeash = g_continentEvades[GetId()][0].exchange(0, std::memory_order_relaxed);
-                uint64 const evLost = g_continentEvades[GetId()][1].exchange(0, std::memory_order_relaxed);
-                char k8[256];
-                snprintf(k8, sizeof(k8), " | farCombatCells= %.0f farCombatUpdatedThisPass= %.0f (turn %.0f, forced %.0f, paced %.0f; every %u) evades= %llu (leash %llu, noTarget %llu)",
+                uint64 const evLeash = g_continentEvades[GetId()][EVADE_LEASH].exchange(0, std::memory_order_relaxed);
+                uint64 const evDied = g_continentEvades[GetId()][EVADE_VICTIM_DIED].exchange(0, std::memory_order_relaxed);
+                uint64 const evLost = g_continentEvades[GetId()][EVADE_NO_TARGET].exchange(0, std::memory_order_relaxed);
+                char k8[288];
+                snprintf(k8, sizeof(k8), " | farCombatCells= %.0f farCombatUpdatedThisPass= %.0f (turn %.0f, forced %.0f, paced %.0f; every %u) evades= %llu (leash %llu, noTarget %llu) victimDied= %llu",
                     farWin.winCombat / fp, (farWin.winCombatTurn + farWin.winCombatForced + farWin.winCombatPaced) / fp,
                     farWin.winCombatTurn / fp, farWin.winCombatForced / fp, farWin.winCombatPaced / fp, farWin.combatEvery,
-                    (unsigned long long)(evLeash + evLost), (unsigned long long)evLeash, (unsigned long long)evLost);
+                    (unsigned long long)(evLeash + evLost), (unsigned long long)evLeash, (unsigned long long)evLost,
+                    (unsigned long long)evDied);
                 sLog.out(LOG_PERFORMANCE, "COREPROF cell sources map %u (%llu sampled passes; per pass, kind objects: cells marked/marked by it alone): marked %.0f%s | objects in updated cells: creatures %.0f, game objects %.0f, dynamic %.0f | farCells= %.0f updatedThisPass= %.0f (turn %.0f, forced %.0f; every %u)%s%s",
                     GetId(), (unsigned long long)src.passes, src.marked / p, kinds.c_str(),
                     src.objects[0].load(std::memory_order_relaxed) / p, src.objects[1].load(std::memory_order_relaxed) / p,

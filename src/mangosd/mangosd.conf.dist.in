@@ -305,12 +305,14 @@ MapUpdate.FarCellUpdateEvery = 1
 # or a creature whose victim and threat list are all bots or their creatures; no real player, no test anchor,
 # no viewpoint in reach) is updated every Mth cell pass, staggered like MapUpdate.FarCellUpdateEvery, with the
 # time since its last update (at most 1000 ms; more is counted as clamped). Such a cell off its turn still
-# updates when it holds a creature in a fight that is not only bots'. A cell on the N cadence that holds a
+# updates when it holds a creature in a fight that is not only bots' (or one that entered combat after
+# the pass's marking: fights are classified on the map thread). A cell on the N cadence that holds a
 # bot's fight updates at least on its M turns. Far mobs swing a little less often (a swing timer does not
 # carry over). 1 = full rate (default, as before); 1..4. Re-read every 10 s (".reload config"; logs
 # "run switch ..."). The "K-6 far cells" minute line adds "K-8 combat cells ..."; with COREPROF the
-# "COREPROF cell sources" line adds farCombatCells=, farCombatUpdatedThisPass= and evades= (the window's
-# continent creature evades: leash or unreachable target, and no target left).
+# "COREPROF cell sources" line adds farCombatCells=, farCombatUpdatedThisPass=, evades= (the window's
+# continent creature evades: leash or unreachable target, and no target left with its targets alive) and
+# victimDied= (left combat within 10 s of a target's death: it won, not an evade).
 MapUpdate.FarCombatCellUpdateEvery = 1
 
 # MapUpdate.PetFollowsOwnerReach
