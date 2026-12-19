@@ -28,6 +28,8 @@
 #include "Platform/Define.h"
 #include "DatabaseEnv.h"
 #include "Timer.h"
+#include "Config/Config.h"
+#include <atomic>
 
 size_t DatabaseMysql::db_count = 0;
 
@@ -132,6 +134,18 @@ bool MySQLConnection::OpenConnection(bool reconnect)
         // server configs - core sends data in UTF8, so MySQL must expect UTF8 too
         Execute("SET NAMES `utf8`");
         Execute("SET CHARACTER SET `utf8`");
+
+        // Database.ReadCommitted (default 0): READ COMMITTED instead of the server's REPEATABLE READ. It takes no gap
+        // locks for index searches, so two saves' "DELETE ... WHERE guid = ?" then INSERT on neighbouring guids
+        // (character_aura: 82 of 92 deadlocks, errno 1213, each one a dropped Player::SaveToDB) no longer lock each
+        // other's gaps. The server's binlog_format must be ROW (the MySQL 8 default) when the binary log is on.
+        if (sConfig.GetBoolDefault("Database.ReadCommitted", false))
+        {
+            Execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED");
+            static std::atomic<bool> s_logged{false};
+            if (!s_logged.exchange(true))
+                sLog.outString("Database: READ COMMITTED on every connection (Database.ReadCommitted)");
+        }
 
         return true;
     }

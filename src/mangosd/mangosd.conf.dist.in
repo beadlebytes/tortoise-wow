@@ -79,6 +79,12 @@ WorldDatabase.WorkerThreads = 1
 CharacterDatabase.WorkerThreads = 4
 LogsDatabase.WorkerThreads = 6
 
+# Database.ReadCommitted. 1: every DB connection uses READ COMMITTED instead of the server's default
+# (REPEATABLE READ). No gap locks on index searches, so concurrent character saves stop deadlocking (errno 1213)
+# on each other's DELETE-then-INSERT. Needs binlog_format ROW if the binary log is on. Default: 0.
+
+Database.ReadCommitted = 0
+
 # MaxPingTime. Settings for maximum database-ping interval.
 
 MaxPingTime = 30
