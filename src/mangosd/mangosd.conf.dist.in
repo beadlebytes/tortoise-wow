@@ -2145,6 +2145,14 @@ WhisperTargets.DecayTime = 1800
 
 WhisperTargets.BypassLevel = 40
 
+#    WhisperTargets.HeadlessSkip
+#        1: a headless (bot) session neither loads nor saves its whisper targets: no synchronous whisper_targets
+#        SELECT per bot login on the world thread, and no DELETE at its logout. Bots never reach the target check
+#        (their whispers do not go through the chat handler). 0 = as before (default). Read once.
+#        Probe: "COREPROF whisper targets (T s): loads N, sum S us, max M us | headless skipped K" with COREPROF.
+
+WhisperTargets.HeadlessSkip = 0
+
 
 #    Account.ShowWarningAge
 #        Amount of days a warning will be shown to the player upon logging in from the moment the warning was given.

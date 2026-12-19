@@ -724,6 +724,12 @@ bool PlayerCellSleep(uint32 guidLow)
 }
 } // namespace
 
+// D3-b (Chat/WhisperTargetLimits.cpp): the sessions' whisper_targets loads, printed and cleared with map 0's lines.
+extern std::atomic<uint64> g_whisperLoads;
+extern std::atomic<uint64> g_whisperLoadUs;
+extern std::atomic<uint64> g_whisperLoadMaxUs;
+extern std::atomic<uint64> g_whisperHeadlessSkipped;
+
 // Own-cell passes (a sleeper's reach 0), all maps; the COREPROF window prints and clears it.
 std::atomic<uint64> g_cellSleepPasses{0};
 
@@ -1516,6 +1522,12 @@ void Map::Update(uint32 t_diff)
                     (unsigned long long)createSkipped, (unsigned long long)destroySkipped);
                 sLog.out(LOG_PERFORMANCE, "COREPROF cell sleep (all maps, %.1f s): %llu own-cell passes",
                     windowMs / 1000.0, (unsigned long long)g_cellSleepPasses.exchange(0, std::memory_order_relaxed));
+                uint64 const wLoads = g_whisperLoads.exchange(0, std::memory_order_relaxed);
+                uint64 const wUs = g_whisperLoadUs.exchange(0, std::memory_order_relaxed);
+                sLog.out(LOG_PERFORMANCE, "COREPROF whisper targets (%.1f s): loads %llu, sum %llu us, max %llu us | headless skipped %llu",
+                    windowMs / 1000.0, (unsigned long long)wLoads, (unsigned long long)wUs,
+                    (unsigned long long)g_whisperLoadMaxUs.exchange(0, std::memory_order_relaxed),
+                    (unsigned long long)g_whisperHeadlessSkipped.exchange(0, std::memory_order_relaxed));
             }
             prof = MapProfile();
         }
