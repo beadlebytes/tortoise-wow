@@ -59,6 +59,30 @@
 #include "ScriptObjects.h"
 
 #include <memory>
+#include <atomic>
+
+namespace
+{
+// P0b (register row 46, like SpellAuras.cpp's P0 helper): ObjectAccessor::GetUnit finds a player by guid on any map.
+// A spell's target or original caster that is a player now on another map (a bot released to a continent graveyard,
+// a teleport) is updated by that map's thread, so it is treated as absent here: the effect skips that target, and
+// the original caster is null, as when the unit is gone. Creatures are looked up on the caster's own map already.
+Unit* OnCastersMapOrNull(WorldObject const* caster, Unit* found, char const* what)
+{
+    if (!found || found->GetTypeId() != TYPEID_PLAYER || found == caster)
+        return found;
+    Map const* map = caster->FindMap();
+    if (!map || found->FindMap() == map)
+        return found;
+    static std::atomic<uint64> s_offMap{0};
+    uint64 const n = ++s_offMap;
+    if (n <= 1000 || (n & (n - 1)) == 0)
+        sLog.outBasic("%s: caster %s on map %u/%u, %s on map %u/%u (%llu in all)", what,
+            caster->GetGuidStr().c_str(), caster->GetMapId(), caster->GetInstanceId(),
+            found->GetGuidStr().c_str(), found->GetMapId(), found->GetInstanceId(), (unsigned long long)n);
+    return nullptr;
+}
+}
 
 using namespace Spells;
 
@@ -1247,7 +1271,8 @@ void Spell::DoAllEffectOnTarget(TargetInfo *target)
     // Get mask of effects for target
     uint32 mask = target->effectMask;
 
-    Unit* unit = m_caster->GetObjectGuid() == target->targetGUID ? m_casterUnit : ObjectAccessor::GetUnit(*m_caster, target->targetGUID);
+    Unit* unit = m_caster->GetObjectGuid() == target->targetGUID ? m_casterUnit :
+        OnCastersMapOrNull(m_caster, ObjectAccessor::GetUnit(*m_caster, target->targetGUID), "spell target off-map");
     if (!unit)
         return;
 
@@ -2010,7 +2035,8 @@ void Spell::HandleDelayedSpellLaunch(TargetInfo *target)
     // Get mask of effects for target
     uint32 mask = target->effectMask;
 
-    Unit* unit = m_caster->GetObjectGuid() == target->targetGUID ? m_casterUnit : ObjectAccessor::GetUnit(*m_caster, target->targetGUID);
+    Unit* unit = m_caster->GetObjectGuid() == target->targetGUID ? m_casterUnit :
+        OnCastersMapOrNull(m_caster, ObjectAccessor::GetUnit(*m_caster, target->targetGUID), "spell target off-map");
     if (!unit)
         return;
 
@@ -7735,7 +7761,8 @@ void Spell::UpdateOriginalCasterPointer()
     }
     else
     {
-        Unit* unit = ObjectAccessor::GetUnit(*m_caster, m_originalCasterGUID);
+        Unit* unit = OnCastersMapOrNull(m_caster, ObjectAccessor::GetUnit(*m_caster, m_originalCasterGUID),
+            "spell original caster off-map");
         m_originalCaster = unit && unit->IsInWorld() ? unit : nullptr;
     }
 }
