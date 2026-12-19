@@ -17,6 +17,7 @@
  */
 
 #include "ThreadPool.h"
+#include "RaceProbe.h"
 #include "Log.h"
 #include <mysql.h>
 
@@ -128,6 +129,7 @@ void ThreadPool::worker::loop_wrapper()
     char ThreadName[128];
     sprintf(ThreadName, "PoolThread %s %d", Name.c_str(), id);
     thread_name(ThreadName);
+    RaceProbe::SetRole(RaceProbe::RoleOfPool(Name.c_str())); // diag: the thread's role in RACEPROBE lines
     
     if (pool->m_errorHandling == ErrorHandling::NONE)
         loop();

@@ -18,6 +18,7 @@
 
 #include "Creature.h"
 #include "CreatureGroups.h"
+#include "RaceProbe.h"
 #include "ObjectMgr.h"
 #include "CreatureAI.h"
 
@@ -39,6 +40,7 @@ CreatureGroup::~CreatureGroup()
 
 CreatureGroupMember* CreatureGroup::AddMember(ObjectGuid guid, float followDist, float followAngle, uint32 memberFlags)
 {
+    RACE_W("CreatureGroup::AddMember", m_raceCell);
     if (guid == m_leaderGuid)
         return nullptr;
 
@@ -60,6 +62,7 @@ CreatureGroupMember* CreatureGroup::AddMember(ObjectGuid guid, float followDist,
 
 void CreatureGroup::OnMemberAttackStart(Creature* member, Unit *target)
 {
+    RACE_R("CreatureGroup::OnMemberAttackStart", m_raceCell);
     if (!(m_options & OPTION_AGGRO_TOGETHER))
         return;
 
@@ -73,6 +76,7 @@ void CreatureGroup::OnMemberAttackStart(Creature* member, Unit *target)
 
 void CreatureGroup::OnMemberDied(Creature* member)
 {
+    RACE_W("CreatureGroup::OnMemberDied", m_raceCell);
     if (m_options & OPTION_INFORM_LEADER_ON_MEMBER_DIED)
     {
         if (member->GetObjectGuid() != GetOriginalLeaderGuid())
@@ -131,6 +135,7 @@ void CreatureGroup::OnMemberDied(Creature* member)
 
 void CreatureGroup::OnLeaveCombat(Creature* member)
 {
+    RACE_W("CreatureGroup::OnLeaveCombat", m_raceCell);
     bool masterEvade = member->GetObjectGuid() == GetOriginalLeaderGuid();
     if (m_options & OPTION_EVADE_TOGETHER)
     {
@@ -159,6 +164,7 @@ void CreatureGroup::OnLeaveCombat(Creature* member)
 
 void CreatureGroup::OnRespawn(Creature* member)
 {
+    RACE_W("CreatureGroup::OnRespawn", m_raceCell);
     // On respawn of original leader, make sure other members
     // follow him now instead of the temporary leader.
     if ((m_leaderGuid != m_originalLeaderGuid) &&
@@ -179,6 +185,7 @@ void CreatureGroup::OnRespawn(Creature* member)
 
 void CreatureGroup::RespawnAll(Creature* except)
 {
+    RACE_W("CreatureGroup::RespawnAll", m_raceCell);
     for (const auto& itr : m_members)
         if (itr.first != except->GetObjectGuid())
             if (Creature* otherMember = except->GetMap()->GetCreature(itr.first))
@@ -191,6 +198,7 @@ void CreatureGroup::RespawnAll(Creature* except)
 
 void CreatureGroup::Respawn(Creature* member, CreatureGroupMember const* memberEntry /* = nullptr for leader */)
 {
+    RACE_W("CreatureGroup::Respawn", m_raceCell);
     // Prevent stack overflow (member->Respawn() can call CreatureGroup::Respawn, etc ...)
     if (m_respawnGuard)
         return;
@@ -228,6 +236,7 @@ void CreatureGroup::Respawn(Creature* member, CreatureGroupMember const* memberE
 
 void CreatureGroup::MemberAssist(Creature* member, Unit* target, Creature* alliedAttacker)
 {
+    RACE_W("CreatureGroup::MemberAssist", m_raceCell);
     if (m_assistGuard)
         return;
 
@@ -254,6 +263,7 @@ void CreatureGroup::MemberAssist(Creature* member, Unit* target, Creature* allie
 
 void CreatureGroup::RemoveTemporaryLeader(Creature* pLeader)
 {
+    RACE_W("CreatureGroup::RemoveTemporaryLeader", m_raceCell);
     m_leaderGuid = m_originalLeaderGuid;
     RemoveMember(pLeader->GetObjectGuid());
 
@@ -266,6 +276,7 @@ void CreatureGroup::RemoveTemporaryLeader(Creature* pLeader)
 
 void CreatureGroup::RemoveMember(ObjectGuid guid)
 {
+    RACE_W("CreatureGroup::RemoveMember", m_raceCell);
     std::map<ObjectGuid, CreatureGroupMember*>::iterator it = m_members.find(guid);
     if (it != m_members.end())
     {
@@ -278,6 +289,7 @@ void CreatureGroup::RemoveMember(ObjectGuid guid)
 
 void CreatureGroup::DisbandGroup(Creature* pMember)
 {
+    RACE_W("CreatureGroup::DisbandGroup", m_raceCell);
     if (Creature* pLeader = pMember->GetMap()->GetCreature(GetOriginalLeaderGuid()))
         pLeader->SetCreatureGroup(nullptr);
 
@@ -300,6 +312,7 @@ void CreatureGroup::DisbandGroup(Creature* pMember)
 
 void CreatureGroup::DoForAllMembers(Map* pMap, std::function<void(Creature*)>&& pFunc)
 {
+    RACE_R("CreatureGroup::DoForAllMembers", m_raceCell);
     for (auto const& it : m_members)
     {
         if (Creature* pMember = pMap->GetCreature(it.first))

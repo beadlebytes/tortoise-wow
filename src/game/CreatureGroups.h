@@ -20,6 +20,7 @@
 #define _CREATURE_GROUPS_H
 
 #include "Common.h"
+#include "RaceProbe.h"
 #include <unordered_map>
 
 class CreatureGroup;
@@ -95,6 +96,9 @@ class CreatureGroup
         uint32 m_lastReachedWaypoint;
         std::map<ObjectGuid, CreatureGroupMember*> m_members;
         bool m_mapCopy = false;
+        // RaceProbe (Diag.RaceProbe): which threads are inside this group's methods at once. Per group: maps that
+        // each use their own copy never overlap; a DB group shared by instance copies does.
+        RaceProbe::Cell m_raceCell;
 };
 
 class CreatureGroupsManager
