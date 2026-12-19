@@ -1066,15 +1066,19 @@ struct CellObjectCounter
     void Visit(DynamicObjectMapType& m) { t_cellObjects[2] += m.getSize(); }
 };
 
-// K-6 (planner 2026-12-19; mangosd.conf MapUpdate.FarCellUpdateEvery, default 1 = every pass, read once, 1..8): on the
+// K-6 (planner 2026-12-19; mangosd.conf MapUpdate.FarCellUpdateEvery, default 1 = every pass, 1..8; each continent's
+// map thread re-reads it every 10 s before its cell pass, so ".reload config" changes it for an A-B-A in one run): on the
 // two continents, a marked cell that no full-rate source reaches this pass is updated on every Nth pass only, staggered
 // by cell id (cell + pass) % N, so 1/N of them update each pass. Full rate: cells reached by a real player, the test
 // anchor (its visibility distance), a headless player in combat, an active creature in combat, or a player-watched or
 // player-controlled object (mind vision, mind control). A far cell off its turn still updates now when it holds a
 // creature in combat or one a player owns or controls (a pet, a charm).
 // The diff: each object's update_diff is already its own real time since its last update (UpdateHelper), so a skipped
-// pass just adds to it. The pass diff (p_time: spline, motion, creature AI) is the cell's own time since its last update
-// when that is at most kFarMaxAccumMs, else the pass diff as today (a cell just marked again after standing unmarked).
+// pass just adds to it. The pass diff (p_time: spline, motion, creature AI) is the cell's own time since its last update,
+// at least the pass diff and at most kFarMaxAccumMs (the clamps are counted), when the cell was visited within its last
+// N passes; else the pass diff as today (a cell marked again after standing unmarked, or K-6 just switched on).
+// Pre-existing, unchanged in kind: ObjectUpdater copies a cell's creature list before updating it, so a creature that
+// walks into a cell visited later in the same pass is updated twice (its update_diff then near 0, its p_time again).
 // Facts (core f130caa76+): MoveSpline::_updateState steps segment by segment (any diff); the motion generators and
 // Creature AI take p_time ("AI not react good at real update delays", Creature.cpp: hence the cap); Unit::Update,
 // regen, attack, combat, reactive and event timers and every GameObject timer take update_diff, which already reaches
@@ -1084,34 +1088,44 @@ struct CellObjectCounter
 // are not in cells (Map::Add(Transport*), TransportMgr); creatures in combat never wait (above).
 constexpr uint32 kFarMaxAccumMs = 1000;
 
-uint32 FarCellUpdateEvery()
-{
-    static uint32 const every = []()
-    {
-        uint32 const n = uint32(std::min(8, std::max(1, sConfig.GetIntDefault("MapUpdate.FarCellUpdateEvery", 1))));
-        sLog.outString("run switch MapUpdate.FarCellUpdateEvery: %u%s", n, n > 1 ? "" : " (off)");
-        return n;
-    }();
-    return every;
-}
-
 struct FarCellState
 {
     std::bitset<TOTAL_NUMBER_OF_CELLS_PER_MAP * TOTAL_NUMBER_OF_CELLS_PER_MAP> full; // this pass: full-rate cells
-    std::vector<uint32> lastMs;  // per cell: when its objects were last updated (0 = never)
-    uint32 pass = 0;
-    uint32 every = 1;            // 1 = off (the callback reads it)
+    std::vector<uint32> lastMs;   // per cell: when its objects were last updated
+    std::vector<uint32> lastPass; // per cell: the pass of that update (0 = never)
+    uint32 pass = 0;              // counts every cell pass of the continent, on or off
+    uint32 every = 1;             // this pass's N; 1 = off (the callback reads it)
+    // The switch, read by the map thread only (FarCellEvery).
+    uint32 configured = 1;
+    uint32 readAtMs = 0;
+    bool logged = false;
     // This pass, added once per band slot.
     std::atomic<uint64> farCount{0};
     std::atomic<uint64> turn{0};
     std::atomic<uint64> forced{0};
+    std::atomic<uint64> clamped{0};
     // Map thread: since the minute line, and since the COREPROF window (K-4 line).
-    uint64 minPasses = 0, minMarked = 0, minFar = 0, minTurn = 0, minForced = 0;
+    uint64 minPasses = 0, minMarked = 0, minFar = 0, minTurn = 0, minForced = 0, minClamped = 0;
     uint64 winPasses = 0, winFar = 0, winTurn = 0, winForced = 0;
     uint32 lastLineMs = 0;
     bool started = false;
 };
 FarCellState g_farCells[2];
+
+// The map's own thread, before its cell pass: MapUpdate.FarCellUpdateEvery, re-read every 10 s, so every band of a pass
+// sees the same N. Logs "run switch MapUpdate.FarCellUpdateEvery (map M): old -> new" at the first read and on change.
+uint32 FarCellEvery(FarCellState& st, uint32 mapId, uint32 now)
+{
+    if (st.readAtMs && WorldTimer::getMSTimeDiff(st.readAtMs, now) < 10000)
+        return st.configured;
+    st.readAtMs = now ? now : 1;
+    uint32 const n = uint32(std::min(8, std::max(1, sConfig.GetIntDefault("MapUpdate.FarCellUpdateEvery", 1))));
+    if (!st.logged || n != st.configured)
+        sLog.outString("run switch MapUpdate.FarCellUpdateEvery (map %u): %u -> %u%s", mapId, st.configured, n, n > 1 ? "" : " (off)");
+    st.logged = true;
+    st.configured = n;
+    return n;
+}
 
 // A far cell off its turn that holds a creature in combat or one a player owns or controls updates now.
 struct FarCellBusyCheck
@@ -1223,7 +1237,7 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
     t_countCellObjects = false;
     // K-6: read-only during the bands, except lastMs (each cell is visited by one slot per pass).
     FarCellState* const farState = GetId() < 2 && g_farCells[GetId()].every > 1 ? &g_farCells[GetId()] : nullptr;
-    uint64 farCells = 0, farTurn = 0, farForced = 0;
+    uint64 farCells = 0, farTurn = 0, farForced = 0, farClamped = 0;
 
     int safeDistCells = sWorld.getConfig(CONFIG_UINT32_MTCELLS_SAFEDISTANCE) / SIZE_OF_GRID_CELL + 1;
     totalThreads *= 2;
@@ -1262,11 +1276,16 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
                         ++farForced;
                     }
                 }
-                uint32 const last = farState->lastMs[cellId];
-                uint32 const elapsed = last ? WorldTimer::getMSTimeDiff(last, now) : 0;
-                if (elapsed > diff && elapsed <= kFarMaxAccumMs)
-                    cellDiff = elapsed;
+                uint32 const lastPass = farState->lastPass[cellId];
+                if (lastPass && farState->pass - lastPass <= farState->every)
+                {
+                    uint32 const elapsed = WorldTimer::getMSTimeDiff(farState->lastMs[cellId], now);
+                    if (elapsed > kFarMaxAccumMs)
+                        ++farClamped;
+                    cellDiff = std::max(diff, std::min(elapsed, kFarMaxAccumMs));
+                }
                 farState->lastMs[cellId] = now;
+                farState->lastPass[cellId] = farState->pass;
             }
             if (countObjects)
             {
@@ -1293,6 +1312,7 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
         farState->farCount.fetch_add(farCells, std::memory_order_relaxed);
         farState->turn.fetch_add(farTurn, std::memory_order_relaxed);
         farState->forced.fetch_add(farForced, std::memory_order_relaxed);
+        farState->clamped.fetch_add(farClamped, std::memory_order_relaxed);
     }
 }
 
@@ -1491,16 +1511,25 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
     // K-4: a sampled pass marks the same cells and records which kinds marked them.
     CellSourceProfile* const srcProf =
         bandProf && ++g_cellSource[GetId()].passCounter % kCellSourceSampleEvery == 0 ? &g_cellSource[GetId()] : nullptr;
-    // K-6: the full-rate cells of this pass, and the stagger.
-    FarCellState* const farState = GetId() < 2 && FarCellUpdateEvery() > 1 ? &g_farCells[GetId()] : nullptr;
-    if (farState)
+    // K-6: this pass's N (one read, before any band), the full-rate cells and the stagger. The pass count runs while
+    // K-6 is off too, so a cell's lastPass from before an off spell reads as stale when it is switched on again.
+    FarCellState* farState = nullptr;
+    if (GetId() < 2)
     {
-        farState->every = FarCellUpdateEvery();
-        ++farState->pass;
-        farState->full.reset();
-        if (farState->lastMs.empty())
-            farState->lastMs.assign(size_t(TOTAL_NUMBER_OF_CELLS_PER_MAP) * TOTAL_NUMBER_OF_CELLS_PER_MAP, 0);
-        MarkAnchorFull(this, *farState);
+        FarCellState& st = g_farCells[GetId()];
+        st.every = FarCellEvery(st, GetId(), now);
+        ++st.pass;
+        if (st.every > 1)
+        {
+            farState = &st;
+            st.full.reset();
+            if (st.lastMs.empty())
+            {
+                st.lastMs.assign(size_t(TOTAL_NUMBER_OF_CELLS_PER_MAP) * TOTAL_NUMBER_OF_CELLS_PER_MAP, 0);
+                st.lastPass.assign(size_t(TOTAL_NUMBER_OF_CELLS_PER_MAP) * TOTAL_NUMBER_OF_CELLS_PER_MAP, 0);
+            }
+            MarkAnchorFull(this, st);
+        }
     }
     if (!srcProf && !farState)
     {
@@ -1587,6 +1616,7 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
         uint64 const farCells = farState->farCount.exchange(0, std::memory_order_relaxed);
         uint64 const turn = farState->turn.exchange(0, std::memory_order_relaxed);
         uint64 const forced = farState->forced.exchange(0, std::memory_order_relaxed);
+        farState->minClamped += farState->clamped.exchange(0, std::memory_order_relaxed);
         ++farState->minPasses;
         farState->minMarked += marked_cells.count();
         farState->minFar += farCells;
@@ -1604,10 +1634,12 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
         else if (WorldTimer::getMSTimeDiff(farState->lastLineMs, now) >= 60000)
         {
             double const p = double(farState->minPasses);
-            sLog.outString("K-6 far cells map %u (%.0f s, every %u): per pass marked %.0f, far %.0f, far updated %.0f on their turn + %.0f forced (combat or player-controlled) | %llu passes",
+            sLog.outString("K-6 far cells map %u (%.0f s, every %u): per pass marked %.0f, far %.0f, far updated %.0f on their turn + %.0f forced (combat or player-controlled) | %llu passes, %llu cell updates clamped at %u ms",
                 GetId(), WorldTimer::getMSTimeDiff(farState->lastLineMs, now) / 1000.0, farState->every, farState->minMarked / p,
-                farState->minFar / p, farState->minTurn / p, farState->minForced / p, (unsigned long long)farState->minPasses);
+                farState->minFar / p, farState->minTurn / p, farState->minForced / p, (unsigned long long)farState->minPasses,
+                (unsigned long long)farState->minClamped, kFarMaxAccumMs);
             farState->minPasses = farState->minMarked = farState->minFar = farState->minTurn = farState->minForced = 0;
+            farState->minClamped = 0;
             farState->lastLineMs = now;
         }
     }

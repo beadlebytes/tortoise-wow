@@ -295,7 +295,8 @@ MapUpdate.HeadlessCombatReach = 0
 # no test anchor, no bot or active creature in combat in reach) is updated every Nth cell pass, staggered
 # so 1/N of those cells update each pass, with the time since its last update. A cell holding a creature
 # in combat or a pet or charm of a player updates every pass. 1 = every pass (default, as before); 1..8.
-# Read once. Logs "K-6 far cells map M (60 s, every N): ..." each minute; with COREPROF the
+# Re-read every 10 s by each continent (change it with ".reload config"; logs "run switch ... old -> new").
+# Logs "K-6 far cells map M (60 s, every N): ..." each minute; with COREPROF the
 # "COREPROF cell sources" line adds farCells= and updatedThisPass=.
 MapUpdate.FarCellUpdateEvery = 1
 MapUpdate.ReduceVisDist.Tick = 190
