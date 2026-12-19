@@ -29,8 +29,10 @@
 // (bot) session each of the two is skipped when its values equal what this process last wrote for that character, so
 // the rows stay exactly what memory holds and no reader changes (the weekly ranking reads them at startup only:
 // HonorMaintenancer::DoMaintenance runs before anyone is online). A character's first save in a process writes. Real
-// players always write. Saves run on map threads: one leaf mutex. A line a minute, from the saves themselves:
-// "HONORSAVE bots: stored W written S skipped | currency W written S skipped".
+// players always write. The logout save (inside LogoutPlayer: PlayerLogout()) always writes and forgets the character
+// (wow review): the map records a write when it is queued, so a write the DB later dropped could leave a row stale;
+// that staleness ends with the session. Saves run on map threads: one leaf mutex. A line a minute, from the saves:
+// "HONORSAVE bots: stored W written S skipped | currency W written S skipped | logout L".
 namespace
 {
 struct HonorWritten
@@ -46,7 +48,7 @@ struct HonorSaveSkip
     std::mutex lock;
     std::unordered_map<uint32, HonorWritten> written; // character guid -> what this process last wrote (bots)
     uint32 windowStartMs = 0;
-    uint32 storedWritten = 0, storedSkipped = 0, currencyWritten = 0, currencySkipped = 0;
+    uint32 storedWritten = 0, storedSkipped = 0, currencyWritten = 0, currencySkipped = 0, logoutWrites = 0;
 };
 
 HonorSaveSkip& SaveSkip()
@@ -72,10 +74,21 @@ void NoteSaveWindow(HonorSaveSkip& s)
         s.windowStartMs = now ? now : 1;
     if (WorldTimer::getMSTimeDiff(s.windowStartMs, now) < 60000)
         return;
-    sLog.outString("HONORSAVE bots: stored %u written %u skipped | currency %u written %u skipped (%u characters known)",
-        s.storedWritten, s.storedSkipped, s.currencyWritten, s.currencySkipped, uint32(s.written.size()));
+    sLog.outString("HONORSAVE bots: stored %u written %u skipped | currency %u written %u skipped | logout rows %u (%u characters known)",
+        s.storedWritten, s.storedSkipped, s.currencyWritten, s.currencySkipped, s.logoutWrites, uint32(s.written.size()));
     s.windowStartMs = now ? now : 1;
-    s.storedWritten = s.storedSkipped = s.currencyWritten = s.currencySkipped = 0;
+    s.storedWritten = s.storedSkipped = s.currencyWritten = s.currencySkipped = s.logoutWrites = 0;
+}
+
+// Under the lock: the logout save writes and the character is forgotten (its next session writes first).
+bool LogoutSave(HonorSaveSkip& s, Player const* owner)
+{
+    WorldSession const* session = owner->GetSession();
+    if (!session || !session->PlayerLogout())
+        return false;
+    s.written.erase(owner->GetGUIDLow());
+    ++s.logoutWrites;
+    return true;
 }
 } // namespace
 
@@ -591,25 +604,28 @@ void HonorMgr::SaveStoredData()
         HonorSaveSkip& s = SaveSkip();
         std::lock_guard<std::mutex> guard(s.lock);
         NoteSaveWindow(s);
-        HonorWritten& w = s.written[m_owner->GetGUIDLow()];
-        float const rankPoints = finiteAlways(m_rankPoints), lastWeekCP = finiteAlways(m_lastWeekCP);
-        uint32 const highestRank = uint32(m_highestRank.rank);
-        if (w.stored && w.rankPoints == rankPoints && w.standing == m_standing && w.highestRank == highestRank &&
-            w.lastWeekHK == m_lastWeekHK && w.lastWeekCP == lastWeekCP && w.storedHK == m_storedHK &&
-            w.storedDK == m_storedDK)
+        if (!LogoutSave(s, m_owner))
         {
-            ++s.storedSkipped;
-            return;
+            HonorWritten& w = s.written[m_owner->GetGUIDLow()];
+            float const rankPoints = finiteAlways(m_rankPoints), lastWeekCP = finiteAlways(m_lastWeekCP);
+            uint32 const highestRank = uint32(m_highestRank.rank);
+            if (w.stored && w.rankPoints == rankPoints && w.standing == m_standing && w.highestRank == highestRank &&
+                w.lastWeekHK == m_lastWeekHK && w.lastWeekCP == lastWeekCP && w.storedHK == m_storedHK &&
+                w.storedDK == m_storedDK)
+            {
+                ++s.storedSkipped;
+                return;
+            }
+            w.stored = true;
+            w.rankPoints = rankPoints;
+            w.standing = m_standing;
+            w.highestRank = highestRank;
+            w.lastWeekHK = m_lastWeekHK;
+            w.lastWeekCP = lastWeekCP;
+            w.storedHK = m_storedHK;
+            w.storedDK = m_storedDK;
+            ++s.storedWritten;
         }
-        w.stored = true;
-        w.rankPoints = rankPoints;
-        w.standing = m_standing;
-        w.highestRank = highestRank;
-        w.lastWeekHK = m_lastWeekHK;
-        w.lastWeekCP = lastWeekCP;
-        w.storedHK = m_storedHK;
-        w.storedDK = m_storedDK;
-        ++s.storedWritten;
     }
 
     CharacterDatabase.PExecute("UPDATE `characters` SET `honorRankPoints` = %.1f, `honorStanding` = %u, `honorHighestRank` = %u, "
@@ -675,19 +691,22 @@ void HonorMgr::SaveCurrency()
         HonorSaveSkip& s = SaveSkip();
         std::lock_guard<std::mutex> guard(s.lock);
         NoteSaveWindow(s);
-        HonorWritten& w = s.written[m_owner->GetGUIDLow()];
-        if (w.currency && w.honor == m_spendableHonor && w.conquest == m_conquestPoints &&
-            w.weekly == m_weeklySpendableHonor && w.weekBegin == m_currencyWeekBeginDay)
+        if (!LogoutSave(s, m_owner))
         {
-            ++s.currencySkipped;
-            return;
+            HonorWritten& w = s.written[m_owner->GetGUIDLow()];
+            if (w.currency && w.honor == m_spendableHonor && w.conquest == m_conquestPoints &&
+                w.weekly == m_weeklySpendableHonor && w.weekBegin == m_currencyWeekBeginDay)
+            {
+                ++s.currencySkipped;
+                return;
+            }
+            w.currency = true;
+            w.honor = m_spendableHonor;
+            w.conquest = m_conquestPoints;
+            w.weekly = m_weeklySpendableHonor;
+            w.weekBegin = m_currencyWeekBeginDay;
+            ++s.currencyWritten;
         }
-        w.currency = true;
-        w.honor = m_spendableHonor;
-        w.conquest = m_conquestPoints;
-        w.weekly = m_weeklySpendableHonor;
-        w.weekBegin = m_currencyWeekBeginDay;
-        ++s.currencyWritten;
     }
 
     CharacterDatabase.PExecute("REPLACE INTO `character_pvp_currency` (`guid`, `honor`, `conquest`, `weekly_honor`, `week_begin_day`) "
