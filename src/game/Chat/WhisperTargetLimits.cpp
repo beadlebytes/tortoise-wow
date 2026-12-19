@@ -71,7 +71,7 @@ void WhisperTargetLimits::save_targets()
     std::function<void(bool)> callback = [accountId, snapshot](bool /*result*/)
     {
         for (const auto& target : snapshot)
-            CharacterDatabase.PExecute("INSERT INTO `whisper_targets` (`account`, `target_guid`, `time`) VALUES (%u, %u, %u)", accountId, target.first, target.second);
+            CharacterDatabase.PExecute("INSERT INTO `whisper_targets` (`account`, `target_guid`, `time`) VALUES (%u, %u, %llu)", accountId, target.first, (unsigned long long)target.second);
     };
 
     CharacterDatabase.PExecuteCallback("DELETE FROM `whisper_targets` WHERE `account` = %u", &callback, account_id_);
