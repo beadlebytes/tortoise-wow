@@ -289,6 +289,15 @@ MapUpdate.ActiveObjectGridActivationDistance = 0
 # Logs "K-5 combat reach map M (60 s): ..." each minute, and any creature hostile to a capped bot that
 # stands outside every updated cell for 120 s ("K-5: <creature> in combat outside every updated cell").
 MapUpdate.HeadlessCombatReach = 0
+
+# MapUpdate.FarCellUpdateEvery
+# On the continents, a cell kept updated only by bots out of combat or by active objects (no real player,
+# no test anchor, no bot or active creature in combat in reach) is updated every Nth cell pass, staggered
+# so 1/N of those cells update each pass, with the time since its last update. A cell holding a creature
+# in combat or a pet or charm of a player updates every pass. 1 = every pass (default, as before); 1..8.
+# Read once. Logs "K-6 far cells map M (60 s, every N): ..." each minute; with COREPROF the
+# "COREPROF cell sources" line adds farCells= and updatedThisPass=.
+MapUpdate.FarCellUpdateEvery = 1
 MapUpdate.ReduceVisDist.Tick = 190
 MapUpdate.IncreaseVisDist.Tick = 130
 MapUpdate.MinVisibilityDistance = 55

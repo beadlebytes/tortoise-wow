@@ -1066,6 +1066,68 @@ struct CellObjectCounter
     void Visit(DynamicObjectMapType& m) { t_cellObjects[2] += m.getSize(); }
 };
 
+// K-6 (planner 2026-12-19; mangosd.conf MapUpdate.FarCellUpdateEvery, default 1 = every pass, read once, 1..8): on the
+// two continents, a marked cell that no full-rate source reaches this pass is updated on every Nth pass only, staggered
+// by cell id (cell + pass) % N, so 1/N of them update each pass. Full rate: cells reached by a real player, the test
+// anchor (its visibility distance), a headless player in combat, an active creature in combat, or a player-watched or
+// player-controlled object (mind vision, mind control). A far cell off its turn still updates now when it holds a
+// creature in combat or one a player owns or controls (a pet, a charm).
+// The diff: each object's update_diff is already its own real time since its last update (UpdateHelper), so a skipped
+// pass just adds to it. The pass diff (p_time: spline, motion, creature AI) is the cell's own time since its last update
+// when that is at most kFarMaxAccumMs, else the pass diff as today (a cell just marked again after standing unmarked).
+// Facts (core f130caa76+): MoveSpline::_updateState steps segment by segment (any diff); the motion generators and
+// Creature AI take p_time ("AI not react good at real update delays", Creature.cpp: hence the cap); Unit::Update,
+// regen, attack, combat, reactive and event timers and every GameObject timer take update_diff, which already reaches
+// seconds when the server runs slow (208 ms ticks at 2000 bots) and minutes when a cell is marked again; aura periodic
+// ticks (SpellAuras.cpp:617-625) drop ticks only past two periods (a diff above 2 s for a 1 s aura: not reached at N 4
+// and 200 ms passes); respawn and corpse decay compare absolute or real time (late by at most N passes); transports
+// are not in cells (Map::Add(Transport*), TransportMgr); creatures in combat never wait (above).
+constexpr uint32 kFarMaxAccumMs = 1000;
+
+uint32 FarCellUpdateEvery()
+{
+    static uint32 const every = []()
+    {
+        uint32 const n = uint32(std::min(8, std::max(1, sConfig.GetIntDefault("MapUpdate.FarCellUpdateEvery", 1))));
+        sLog.outString("run switch MapUpdate.FarCellUpdateEvery: %u%s", n, n > 1 ? "" : " (off)");
+        return n;
+    }();
+    return every;
+}
+
+struct FarCellState
+{
+    std::bitset<TOTAL_NUMBER_OF_CELLS_PER_MAP * TOTAL_NUMBER_OF_CELLS_PER_MAP> full; // this pass: full-rate cells
+    std::vector<uint32> lastMs;  // per cell: when its objects were last updated (0 = never)
+    uint32 pass = 0;
+    uint32 every = 1;            // 1 = off (the callback reads it)
+    // This pass, added once per band slot.
+    std::atomic<uint64> farCount{0};
+    std::atomic<uint64> turn{0};
+    std::atomic<uint64> forced{0};
+    // Map thread: since the minute line, and since the COREPROF window (K-4 line).
+    uint64 minPasses = 0, minMarked = 0, minFar = 0, minTurn = 0, minForced = 0;
+    uint64 winPasses = 0, winFar = 0, winTurn = 0, winForced = 0;
+    uint32 lastLineMs = 0;
+    bool started = false;
+};
+FarCellState g_farCells[2];
+
+// A far cell off its turn that holds a creature in combat or one a player owns or controls updates now.
+struct FarCellBusyCheck
+{
+    bool busy = false;
+    template<class T> void Visit(GridRefManager<T>&) {}
+    void Visit(CreatureMapType& m)
+    {
+        for (auto itr = m.begin(); !busy && itr != m.end(); ++itr)
+        {
+            Creature const* creature = itr->getSource();
+            busy = creature->IsInCombat() || creature->GetCharmerOrOwnerGuid().IsPlayer();
+        }
+    }
+};
+
 struct CellThreadPhaseScope
 {
     CellThreadPhaseScope() { t_inCellThreadPhase = true; }
@@ -1159,6 +1221,9 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
     // K-4: the flag is consumed here, so a pool thread never carries it into another map's cell update.
     bool const countObjects = t_countCellObjects;
     t_countCellObjects = false;
+    // K-6: read-only during the bands, except lastMs (each cell is visited by one slot per pass).
+    FarCellState* const farState = GetId() < 2 && g_farCells[GetId()].every > 1 ? &g_farCells[GetId()] : nullptr;
+    uint64 farCells = 0, farTurn = 0, farForced = 0;
 
     int safeDistCells = sWorld.getConfig(CONFIG_UINT32_MTCELLS_SAFEDISTANCE) / SIZE_OF_GRID_CELL + 1;
     totalThreads *= 2;
@@ -1176,14 +1241,58 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
             CellPair pair(x, y);
             Cell cell(pair);
             cell.SetNoCreate();
+            uint32 cellDiff = diff;
+            if (farState)
+            {
+                if (!farState->full.test(cellId))
+                {
+                    ++farCells;
+                    if ((cellId + farState->pass) % farState->every == 0)
+                        ++farTurn;
+                    else
+                    {
+                        FarCellBusyCheck check;
+                        TypeContainerVisitor<FarCellBusyCheck, GridTypeMapContainer  > grid_check(check);
+                        TypeContainerVisitor<FarCellBusyCheck, WorldTypeMapContainer > world_check(check);
+                        Visit(cell, grid_check);
+                        if (!check.busy)
+                            Visit(cell, world_check);
+                        if (!check.busy)
+                            continue; // waits for its turn
+                        ++farForced;
+                    }
+                }
+                uint32 const last = farState->lastMs[cellId];
+                uint32 const elapsed = last ? WorldTimer::getMSTimeDiff(last, now) : 0;
+                if (elapsed > diff && elapsed <= kFarMaxAccumMs)
+                    cellDiff = elapsed;
+                farState->lastMs[cellId] = now;
+            }
             if (countObjects)
             {
                 Visit(cell, grid_object_count);
                 Visit(cell, world_object_count);
             }
-            Visit(cell, grid_object_update);
-            Visit(cell, world_object_update);
+            if (cellDiff == diff)
+            {
+                Visit(cell, grid_object_update);
+                Visit(cell, world_object_update);
+            }
+            else
+            {
+                MaNGOS::ObjectUpdater farUpdater(cellDiff, now);
+                TypeContainerVisitor<MaNGOS::ObjectUpdater, GridTypeMapContainer  > far_grid_update(farUpdater);
+                TypeContainerVisitor<MaNGOS::ObjectUpdater, WorldTypeMapContainer > far_world_update(farUpdater);
+                Visit(cell, far_grid_update);
+                Visit(cell, far_world_update);
+            }
         }
+    }
+    if (farState)
+    {
+        farState->farCount.fetch_add(farCells, std::memory_order_relaxed);
+        farState->turn.fetch_add(farTurn, std::memory_order_relaxed);
+        farState->forced.fetch_add(farForced, std::memory_order_relaxed);
     }
 }
 
@@ -1299,15 +1408,33 @@ CellSource CellSourceOf(WorldObject const* object, float reach)
     return CELL_SRC_OTHER;
 }
 
-// MarkCellsAroundObject plus the per-cell kind bits (the same reach, computed once).
-void MarkCellsBySource(Map* map, CellSourceProfile& prof, WorldObject const* object)
+// K-6: the sources whose cells keep the full rate (see FarCellUpdateEvery).
+bool FullRateSource(WorldObject const* object, CellSource source)
+{
+    if (source == CELL_SRC_PLAYER || source == CELL_SRC_BOT_COMBAT || source == CELL_SRC_CREATURE_COMBAT)
+        return true;
+    if (object->IsPlayer())
+    {
+        Player const* player = static_cast<Player const*>(object);
+        return player->HasAuraType(SPELL_AURA_BIND_SIGHT) || player->GetCharmerGuid().IsPlayer();
+    }
+    if (const_cast<WorldObject*>(object)->GetViewPoint().hasViewers())
+        return true;
+    return object->IsCreature() && static_cast<Creature const*>(object)->GetCharmerOrOwnerGuid().IsPlayer();
+}
+
+// MarkCellsAroundObject plus, when given, the per-cell kind bits (K-4) and the full-rate cells (K-6); the same reach,
+// computed once.
+void MarkCellsBySource(Map* map, CellSourceProfile* prof, FarCellState* farState, WorldObject const* object)
 {
     if (!object || !object->IsInWorld() || !object->IsPositionValid())
         return;
 
     float const reach = CellUpdateReach(map, object);
     CellSource const source = CellSourceOf(object, reach);
-    ++prof.sources[source];
+    if (prof)
+        ++prof->sources[source];
+    bool const full = farState && FullRateSource(object, source);
     uint8 const bit = uint8(1u << source);
     CellArea area = Cell::CalculateCellArea(object->GetPositionX(), object->GetPositionY(), reach);
     for (uint32 x = area.low_bound.x_coord; x <= area.high_bound.x_coord; ++x)
@@ -1316,12 +1443,29 @@ void MarkCellsBySource(Map* map, CellSourceProfile& prof, WorldObject const* obj
         {
             uint32 const cellId = (y * TOTAL_NUMBER_OF_CELLS_PER_MAP) + x;
             map->markCell(cellId);
-            uint8& m = prof.mask[cellId];
-            if (!m)
-                prof.touched.push_back(cellId);
-            m |= bit;
+            if (prof)
+            {
+                uint8& m = prof->mask[cellId];
+                if (!m)
+                    prof->touched.push_back(cellId);
+                m |= bit;
+            }
+            if (full)
+                farState->full.set(cellId);
         }
     }
+}
+
+// K-6: the cells within the visibility distance of the test anchor keep the full rate (it marks nothing itself).
+void MarkAnchorFull(Map const* map, FarCellState& farState)
+{
+    if (!g_cellAnchorOn.load(std::memory_order_acquire) || g_cellAnchorMap.load(std::memory_order_relaxed) != map->GetId())
+        return;
+    CellArea area = Cell::CalculateCellArea(g_cellAnchorX.load(std::memory_order_relaxed),
+        g_cellAnchorY.load(std::memory_order_relaxed), World::GetMaxVisibleDistanceOnContinents());
+    for (uint32 x = area.low_bound.x_coord; x <= area.high_bound.x_coord; ++x)
+        for (uint32 y = area.low_bound.y_coord; y <= area.high_bound.y_coord; ++y)
+            farState.full.set((y * TOTAL_NUMBER_OF_CELLS_PER_MAP) + x);
 }
 
 // A band slot's object counts, after its callback (any thread).
@@ -1347,7 +1491,18 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
     // K-4: a sampled pass marks the same cells and records which kinds marked them.
     CellSourceProfile* const srcProf =
         bandProf && ++g_cellSource[GetId()].passCounter % kCellSourceSampleEvery == 0 ? &g_cellSource[GetId()] : nullptr;
-    if (!srcProf)
+    // K-6: the full-rate cells of this pass, and the stagger.
+    FarCellState* const farState = GetId() < 2 && FarCellUpdateEvery() > 1 ? &g_farCells[GetId()] : nullptr;
+    if (farState)
+    {
+        farState->every = FarCellUpdateEvery();
+        ++farState->pass;
+        farState->full.reset();
+        if (farState->lastMs.empty())
+            farState->lastMs.assign(size_t(TOTAL_NUMBER_OF_CELLS_PER_MAP) * TOTAL_NUMBER_OF_CELLS_PER_MAP, 0);
+        MarkAnchorFull(this, *farState);
+    }
+    if (!srcProf && !farState)
     {
         // Mark all cells that need update
         for (m_mapRefIter = m_mapRefManager.begin(); m_mapRefIter != m_mapRefManager.end(); ++m_mapRefIter)
@@ -1358,16 +1513,17 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
     }
     else
     {
-        if (srcProf->mask.empty())
+        if (srcProf && srcProf->mask.empty())
             srcProf->mask.assign(size_t(TOTAL_NUMBER_OF_CELLS_PER_MAP) * TOTAL_NUMBER_OF_CELLS_PER_MAP, 0);
 
         for (m_mapRefIter = m_mapRefManager.begin(); m_mapRefIter != m_mapRefManager.end(); ++m_mapRefIter)
-            MarkCellsBySource(this, *srcProf, m_mapRefIter->getSource());
+            MarkCellsBySource(this, srcProf, farState, m_mapRefIter->getSource());
 
         for (m_activeNonPlayersIter = m_activeNonPlayers.begin(); m_activeNonPlayersIter != m_activeNonPlayers.end(); ++m_activeNonPlayersIter)
-            MarkCellsBySource(this, *srcProf, *m_activeNonPlayersIter);
+            MarkCellsBySource(this, srcProf, farState, *m_activeNonPlayersIter);
 
-        srcProf->Tally();
+        if (srcProf)
+            srcProf->Tally();
     }
     CheckCombatReach(this);
 
@@ -1423,6 +1579,37 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
         stats.maxUs += maxUs;
         ++stats.steps;
         stats.slots = uint32(busyUs.size());
+    }
+
+    // K-6: this pass's far cells, into the minute line and the COREPROF window; the minute line (map thread).
+    if (farState)
+    {
+        uint64 const farCells = farState->farCount.exchange(0, std::memory_order_relaxed);
+        uint64 const turn = farState->turn.exchange(0, std::memory_order_relaxed);
+        uint64 const forced = farState->forced.exchange(0, std::memory_order_relaxed);
+        ++farState->minPasses;
+        farState->minMarked += marked_cells.count();
+        farState->minFar += farCells;
+        farState->minTurn += turn;
+        farState->minForced += forced;
+        ++farState->winPasses;
+        farState->winFar += farCells;
+        farState->winTurn += turn;
+        farState->winForced += forced;
+        if (!farState->started)
+        {
+            farState->started = true;
+            farState->lastLineMs = now;
+        }
+        else if (WorldTimer::getMSTimeDiff(farState->lastLineMs, now) >= 60000)
+        {
+            double const p = double(farState->minPasses);
+            sLog.outString("K-6 far cells map %u (%.0f s, every %u): per pass marked %.0f, far %.0f, far updated %.0f on their turn + %.0f forced (combat or player-controlled) | %llu passes",
+                GetId(), WorldTimer::getMSTimeDiff(farState->lastLineMs, now) / 1000.0, farState->every, farState->minMarked / p,
+                farState->minFar / p, farState->minTurn / p, farState->minForced / p, (unsigned long long)farState->minPasses);
+            farState->minPasses = farState->minMarked = farState->minFar = farState->minTurn = farState->minForced = 0;
+            farState->lastLineMs = now;
+        }
     }
 
     // P8: the pool changes the cell threads queued, now that no band runs.
@@ -1893,12 +2080,20 @@ void Map::Update(uint32 t_diff)
                     snprintf(part, sizeof(part), " | %s %.0f: %.0f/%.0f", kCellSourceNames[c], src.sources[c] / p, src.any[c] / p, src.alone[c] / p);
                     kinds += part;
                 }
-                sLog.out(LOG_PERFORMANCE, "COREPROF cell sources map %u (%llu sampled passes; per pass, kind objects: cells marked/marked by it alone): marked %.0f%s | objects in marked cells: creatures %.0f, game objects %.0f, dynamic %.0f",
+                // K-6: per pass over the whole window (every pass, not only the sampled ones); 0 while it is off.
+                FarCellState& farWin = g_farCells[GetId()];
+                double const fp = farWin.winPasses ? double(farWin.winPasses) : 1.0;
+                sLog.out(LOG_PERFORMANCE, "COREPROF cell sources map %u (%llu sampled passes; per pass, kind objects: cells marked/marked by it alone): marked %.0f%s | objects in updated cells: creatures %.0f, game objects %.0f, dynamic %.0f | farCells= %.0f updatedThisPass= %.0f (turn %.0f, forced %.0f; every %u)",
                     GetId(), (unsigned long long)src.passes, src.marked / p, kinds.c_str(),
                     src.objects[0].load(std::memory_order_relaxed) / p, src.objects[1].load(std::memory_order_relaxed) / p,
-                    src.objects[2].load(std::memory_order_relaxed) / p);
+                    src.objects[2].load(std::memory_order_relaxed) / p, farWin.winFar / fp,
+                    (farWin.winTurn + farWin.winForced) / fp, farWin.winTurn / fp, farWin.winForced / fp, farWin.every);
             }
             src.Reset();
+            {
+                FarCellState& farWin = g_farCells[GetId()];
+                farWin.winPasses = farWin.winFar = farWin.winTurn = farWin.winForced = 0;
+            }
             if (GetId() == 0)
             {
                 uint64 const skipped = g_objupdValuesSkipped.exchange(0, std::memory_order_relaxed);
