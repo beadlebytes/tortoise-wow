@@ -1685,6 +1685,13 @@ GMTickets.Admin.Security = 7
 
 Visibility.GroupMode = 0
 
+# Visibility.HeadlessClientData. Client update data for a viewer whose session has no client (a headless bot
+# session) was built, compressed and dropped. 0 = build it as before (default); 1 = skip values updates (field
+# changes of objects in view); 2 = also skip create and destroy blocks. The visibility lists, out-of-range lists
+# and AI line-of-sight notifications are unchanged at every value. Counts: the COREPROF "client data for headless
+# viewers" line (with Diag.CoreProfile.IntervalSec).
+Visibility.HeadlessClientData = 0
+
 # Visibility.Distance. Visibility distance for different ingame object in different maps. (Max 533)
 
 Visibility.Distance.Continents = 250

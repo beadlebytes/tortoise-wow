@@ -20864,6 +20864,12 @@ bool Player::IsVisibleGloballyFor(Player* viewer) const
     return true;
 }
 
+// Object.cpp (Visibility.HeadlessClientData 2): no create or destroy block for a clientless viewer. Everything else in
+// the two UpdateVisibilityOf below runs as before: the visibility list, broadcast listeners, the threat drop.
+bool SkipClientDataFor(Player const* viewer, uint32 minMode);
+extern std::atomic<uint64> g_visCreateSkipped;
+extern std::atomic<uint64> g_visDestroySkipped;
+
 void Player::UpdateVisibilityOf(WorldObject const* viewPoint, WorldObject* target)
 {
     bool inVisibleList = IsInVisibleList(target);
@@ -20873,7 +20879,10 @@ void Player::UpdateVisibilityOf(WorldObject const* viewPoint, WorldObject* targe
         {
             ObjectGuid t_guid = target->GetObjectGuid();
 
-            target->DestroyForPlayer(this);
+            if (SkipClientDataFor(this, 2))
+                g_visDestroySkipped.fetch_add(1, std::memory_order_relaxed);
+            else
+                target->DestroyForPlayer(this);
             std::unique_lock<std::shared_mutex> lock(m_visibleGUIDs_lock);
             m_visibleGUIDs.erase(t_guid);
             lock.unlock();
@@ -20889,7 +20898,10 @@ void Player::UpdateVisibilityOf(WorldObject const* viewPoint, WorldObject* targe
     {
         if (target->IsInMap(this) && target->isWithinVisibilityDistanceOf(this, viewPoint, inVisibleList) && target->IsVisibleForInState(this, viewPoint, false))
         {
-            target->SendCreateUpdateToPlayer(this);
+            if (SkipClientDataFor(this, 2))
+                g_visCreateSkipped.fetch_add(1, std::memory_order_relaxed);
+            else
+                target->SendCreateUpdateToPlayer(this);
             if (target->GetTypeId() != TYPEID_GAMEOBJECT || !((GameObject*)target)->IsTransport())
             {
                 std::unique_lock<std::shared_mutex> lock(m_visibleGUIDs_lock);
@@ -20961,6 +20973,7 @@ void Player::UpdateVisibilityOf(WorldObject const* viewPoint, T* target, UpdateD
                 if (((Creature*)target)->IsInCombat())
                     ((Creature*)target)->GetThreatManager().modifyThreatPercent(this, -101);
 
+            // The out-of-range guid stays, clientless or not: Notify sends the other player's visibility update from it.
             target->BuildOutOfRangeUpdateBlock(&data);
             std::unique_lock<std::shared_mutex> lock(m_visibleGUIDs_lock);
             m_visibleGUIDs.erase(t_guid);
@@ -20975,7 +20988,10 @@ void Player::UpdateVisibilityOf(WorldObject const* viewPoint, T* target, UpdateD
         if (target->IsInMap(this) && target->isWithinVisibilityDistanceOf(this, viewPoint, inVisibleList) && target->IsVisibleForInState(this, viewPoint, false))
         {
             visibleNow.insert(target);
-            target->BuildCreateUpdateBlockForPlayer(&data, this);
+            if (SkipClientDataFor(this, 2))
+                g_visCreateSkipped.fetch_add(1, std::memory_order_relaxed);
+            else
+                target->BuildCreateUpdateBlockForPlayer(&data, this);
             std::unique_lock<std::shared_mutex> lock(m_visibleGUIDs_lock);
             UpdateVisibilityOf_helper(m_visibleGUIDs, target);
             lock.unlock();

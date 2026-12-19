@@ -20,6 +20,9 @@
  */
 
 #include "Object.h"
+#include "Config/Config.h"
+#include "WorldSession.h"
+#include <atomic>
 #include "SharedDefines.h"
 #include "WorldPacket.h"
 #include "Opcodes.h"
@@ -2597,16 +2600,81 @@ void WorldObject::RemoveFromClientUpdateList()
     GetMap()->RemoveUpdateObject(this);
 }
 
+// "No client data for clientless viewers" (planner items 2 + V-b, T5 candidate V; WOW Desktop 2026-12-19). A viewer whose
+// session has no client (a headless bot session, which the core itself marks: WorldSession::IsHeadless) had its update
+// blocks built, compressed and dropped in WorldSession::SendPacket (no socket; the module's CanPacketSend hook handles
+// no SMSG_UPDATE_OBJECT, SMSG_COMPRESSED_UPDATE_OBJECT or SMSG_DESTROY_OBJECT). R136, 2000 world bots: map 0 objupd 58
+// of its 135 ms with 1384 of its 1385 viewers bots. mangosd.conf Visibility.HeadlessClientData (read once):
+//   0 (default) builds everything as before;
+//   1 skips values blocks (UPDATETYPE_VALUES, this accumulator);
+//   2 also skips create and destroy blocks (Player::UpdateVisibilityOf).
+// Never skipped: the visibility list (m_visibleGUIDs: HaveAtClient / IsInVisibleList stay exact), the out-of-range
+// lists (they drive the other side's visibility update), broadcast listeners, the threat drop on leaving sight, and
+// the relocation AI notifications (MoveInLineOfSight), which do not go through these blocks. A bot reads fields from
+// the objects themselves. A session a client reclaims is a new Network session and gets all. Counts: the COREPROF
+// "client data for headless viewers" line (Map.cpp).
+std::atomic<uint64> g_objupdValuesSkipped{0};
+std::atomic<uint64> g_objupdValuesBuilt{0};
+std::atomic<uint64> g_visCreateSkipped{0};
+std::atomic<uint64> g_visDestroySkipped{0};
+
+uint32 HeadlessClientDataMode()
+{
+    static uint32 const mode = uint32(std::max(0, std::min(2, sConfig.GetIntDefault("Visibility.HeadlessClientData", 0))));
+    return mode;
+}
+
+// True when `viewer` is clientless and the mode skips this kind of block (1 values, 2 create/destroy). Player.cpp
+// declares it.
+bool SkipClientDataFor(Player const* viewer, uint32 minMode)
+{
+    if (HeadlessClientDataMode() < minMode)
+        return false;
+    WorldSession const* session = viewer->GetSession();
+    return session && session->IsHeadless();
+}
+
+namespace
+{
+// Counted in the accumulator and added to the totals once per object, so the objupd threads do not share a counter
+// per viewer.
+bool SkipValuesFor(Player const* viewer)
+{
+    return SkipClientDataFor(viewer, 1);
+}
+} // namespace
+
 struct WorldObjectChangeAccumulator
 {
     UpdateDataMapType &i_updateDatas;
     WorldObject &i_object;
+    uint32 i_skipped = 0;
+    uint32 i_built = 0;
     WorldObjectChangeAccumulator(WorldObject &obj, UpdateDataMapType &d) : i_updateDatas(d), i_object(obj)
     {
         // send self fields changes in another way, otherwise
         // with new camera system when player's camera too far from player, camera wouldn't receive packets and changes from player
         if (i_object.isType(TYPEMASK_PLAYER))
-            i_object.BuildUpdateDataForPlayer((Player*)&i_object, i_updateDatas);
+            Build((Player*)&i_object);
+    }
+
+    void Build(Player* viewer)
+    {
+        if (SkipValuesFor(viewer))
+        {
+            ++i_skipped;
+            return;
+        }
+        ++i_built;
+        i_object.BuildUpdateDataForPlayer(viewer, i_updateDatas);
+    }
+
+    ~WorldObjectChangeAccumulator()
+    {
+        if (i_skipped)
+            g_objupdValuesSkipped.fetch_add(i_skipped, std::memory_order_relaxed);
+        if (i_built)
+            g_objupdValuesBuilt.fetch_add(i_built, std::memory_order_relaxed);
     }
 
     void Visit(CameraMapType &m)
@@ -2615,7 +2683,7 @@ struct WorldObjectChangeAccumulator
         {
             Player* owner = iter.getSource()->GetOwner();
             if (owner != &i_object && owner->IsInVisibleList_Unsafe(&i_object))
-                i_object.BuildUpdateDataForPlayer(owner, i_updateDatas);
+                Build(owner);
         }
     }
 

@@ -1120,6 +1120,14 @@ void Map::DoUpdate(uint32 maxDiff)
 // a continent that finished early spends waiting for the other one (it keeps
 // updating its players meanwhile), so "work" is the total without it.
 // World::Update writes the matching "COREPROF world" line.
+// Object.cpp (Visibility.HeadlessClientData): values blocks skipped for headless viewers and built for the others
+// (WorldObjectChangeAccumulator), create and destroy blocks skipped (Player::UpdateVisibilityOf); all maps. Map 0's
+// COREPROF window prints and clears them.
+extern std::atomic<uint64> g_objupdValuesSkipped;
+extern std::atomic<uint64> g_objupdValuesBuilt;
+extern std::atomic<uint64> g_visCreateSkipped;
+extern std::atomic<uint64> g_visDestroySkipped;
+uint32 HeadlessClientDataMode();
 namespace
 {
     uint32 CoreProfileIntervalMs()
@@ -1389,6 +1397,16 @@ void Map::Update(uint32 t_diff)
                 prof.us[MapProfile::CELLS] / n, prof.us[MapProfile::OBJUPD] / n, prof.us[MapProfile::RELOC] / n,
                 prof.us[MapProfile::PLAYERS2] / n, prof.us[MapProfile::CORPSES] / n, prof.us[MapProfile::WAIT] / n,
                 prof.extraPlayerUpdates, prof.us[MapProfile::GRIDS] / n, prof.us[MapProfile::TAIL] / n);
+            if (GetId() == 0)
+            {
+                uint64 const skipped = g_objupdValuesSkipped.exchange(0, std::memory_order_relaxed);
+                uint64 const built = g_objupdValuesBuilt.exchange(0, std::memory_order_relaxed);
+                uint64 const createSkipped = g_visCreateSkipped.exchange(0, std::memory_order_relaxed);
+                uint64 const destroySkipped = g_visDestroySkipped.exchange(0, std::memory_order_relaxed);
+                sLog.out(LOG_PERFORMANCE, "COREPROF client data for headless viewers (mode %u, all maps, %.1f s): values blocks %llu skipped, %llu built | create %llu skipped | destroy %llu skipped",
+                    HeadlessClientDataMode(), windowMs / 1000.0, (unsigned long long)skipped, (unsigned long long)built,
+                    (unsigned long long)createSkipped, (unsigned long long)destroySkipped);
+            }
             prof = MapProfile();
         }
     }
