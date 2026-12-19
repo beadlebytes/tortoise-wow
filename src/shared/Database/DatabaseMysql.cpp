@@ -29,6 +29,10 @@
 #include "DatabaseEnv.h"
 #include "Timer.h"
 
+// The MySQL errno of the last failed statement on this thread (set where it fails; SqlTransaction::Execute resets it
+// and reads it to retry a deadlock). Defined in SqlOperations.cpp.
+extern thread_local uint32 g_sqlLastErrno;
+
 size_t DatabaseMysql::db_count = 0;
 
 void DatabaseMysql::ThreadStart()
@@ -215,6 +219,7 @@ bool MySQLConnection::_Query(const char *sql, MYSQL_RES **pResult, MYSQL_FIELD *
     if (mysql_query(mMysql, sql))
     {
         uint32 lErrno = mysql_errno(mMysql);
+        g_sqlLastErrno = lErrno;
 
         sLog.outErrorDb( "SQL: %s", sql);
         sLog.outErrorDb("[%u] %s", lErrno, mysql_error(mMysql));
@@ -292,6 +297,7 @@ bool MySQLConnection::ExecuteMultiline(const char* sql)
     if (mysql_query(mMysql, sql))
     {
         uint32 lErrno = mysql_errno(mMysql);
+        g_sqlLastErrno = lErrno;
 
         const char* error = mysql_error(mMysql);
         sLog.outErrorDb("SQL: %s", sql);
@@ -344,6 +350,7 @@ bool MySQLConnection::Execute(const char* sql)
     if (mysql_query(mMysql, sql))
     {
         uint32 lErrno = mysql_errno(mMysql);
+        g_sqlLastErrno = lErrno;
 
         sLog.outErrorDb( "SQL: %s", sql);
         sLog.outErrorDb("[%u] %s", lErrno, mysql_error(mMysql));
@@ -556,6 +563,7 @@ bool MySqlPreparedStatement::execute()
 
     if(mysql_stmt_execute(m_stmt))
     {
+        g_sqlLastErrno = mysql_stmt_errno(m_stmt);
         sLog.outError("SQL: cannot execute '%s'", m_szFmt.c_str());
         sLog.outError("SQL ERROR: %s", mysql_stmt_error(m_stmt));
         return false;
