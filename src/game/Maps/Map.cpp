@@ -1153,7 +1153,9 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
     CellObjectCounter counter;
     TypeContainerVisitor<CellObjectCounter, GridTypeMapContainer  > grid_object_count(counter);
     TypeContainerVisitor<CellObjectCounter, WorldTypeMapContainer > world_object_count(counter);
+    // K-4: the flag is consumed here, so a pool thread never carries it into another map's cell update.
     bool const countObjects = t_countCellObjects;
+    t_countCellObjects = false;
 
     int safeDistCells = sWorld.getConfig(CONFIG_UINT32_MTCELLS_SAFEDISTANCE) / SIZE_OF_GRID_CELL + 1;
     totalThreads *= 2;
