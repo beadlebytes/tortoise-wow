@@ -2164,3 +2164,26 @@ Perf.ReportInterval = 600
 SOAP.Enabled = 0
 SOAP.IP = 127.0.0.1
 SOAP.Port = 7878
+
+###################################################################################################################
+# RACEPROBE (diag only, src/shared/RaceProbe.h)
+#
+#    Diag.RaceProbe
+#        1 counts, per probed code site, how often two threads were inside the same shared object at once and
+#        writes one "RACEPROBE <site> entries= overlaps= roles= overlapRoles=" line per site to perf.log, plus a
+#        "RACEPROBE window" line. overlaps > 0 = the race window is reachable. Off costs one atomic load per site.
+#        Default: 0
+#
+#    Diag.RaceProbe.SpinUs
+#        Busy-waits this many microseconds inside every probed scope to widen the window (an overlap shows in
+#        minutes, not hours). Changes no data. Keep at or under 50 on per-tick sites.
+#        Default: 0
+#
+#    Diag.RaceProbe.IntervalSec
+#        Seconds per RACEPROBE window.
+#        Default: 30
+###################################################################################################################
+
+# Diag.RaceProbe = 0
+# Diag.RaceProbe.SpinUs = 0
+# Diag.RaceProbe.IntervalSec = 30
