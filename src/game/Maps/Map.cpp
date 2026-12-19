@@ -787,10 +787,12 @@ struct CombatReachState
 };
 CombatReachState g_combatReach[2];
 
+// The module's TestAnchorHop moves the anchor every N minutes (world thread) while the map threads read it: each
+// field is atomic. A pass that reads x from one spot and y from the other decides one reach for one pass.
 std::atomic<bool> g_cellAnchorOn{false};
-uint32 g_cellAnchorMap = 0;
-float g_cellAnchorX = 0.0f;
-float g_cellAnchorY = 0.0f;
+std::atomic<uint32> g_cellAnchorMap{0};
+std::atomic<float> g_cellAnchorX{0.0f};
+std::atomic<float> g_cellAnchorY{0.0f};
 
 bool ViewerNear(CombatReachState const& st, Player const* bot)
 {
@@ -822,8 +824,8 @@ void PrepareCombatReach(Map const* map, PlayerRefs& players)
         if (session && !session->IsHeadless())
             st.viewers.emplace_back(player->GetPositionX(), player->GetPositionY());
     }
-    if (g_cellAnchorOn.load(std::memory_order_acquire) && g_cellAnchorMap == map->GetId())
-        st.viewers.emplace_back(g_cellAnchorX, g_cellAnchorY);
+    if (g_cellAnchorOn.load(std::memory_order_acquire) && g_cellAnchorMap.load(std::memory_order_relaxed) == map->GetId())
+        st.viewers.emplace_back(g_cellAnchorX.load(std::memory_order_relaxed), g_cellAnchorY.load(std::memory_order_relaxed));
 }
 
 // The map's own thread, right after the async cell pass marked its cells (before any band runs): once a second, the
@@ -891,12 +893,13 @@ void CheckCombatReach(Map* map)
 }
 } // namespace
 
-// Module (BotManager.cpp, AiPlayerbot.TestAnchor): the test anchor counts as a real player for K-5. Set once.
+// Module (BotManager.cpp, AiPlayerbot.TestAnchor): the test anchor counts as a real player for K-5. Set when the
+// anchor is read, and again at each TestAnchorHop (world thread).
 void SetCellAnchorSpot(uint32 mapId, float x, float y)
 {
-    g_cellAnchorMap = mapId;
-    g_cellAnchorX = x;
-    g_cellAnchorY = y;
+    g_cellAnchorMap.store(mapId, std::memory_order_relaxed);
+    g_cellAnchorX.store(x, std::memory_order_relaxed);
+    g_cellAnchorY.store(y, std::memory_order_relaxed);
     g_cellAnchorOn.store(true, std::memory_order_release);
 }
 
