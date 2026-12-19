@@ -8,6 +8,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <utility>
+#include <vector>
 
 // D3-b (planner 2026-12-19): every session ran a synchronous whisper_targets SELECT in its constructor, so every bot
 // login paid one on the world thread (about 3,000 per start). A bot never reaches can_whisper: the module sends its
@@ -58,21 +60,18 @@ WhisperTargetLimits::~WhisperTargetLimits()
 
 void WhisperTargetLimits::save_targets()
 {
-    // The callback runs after the DELETE, when this object (a WorldSession member, saved from its destructor) is gone:
-    // it captures the account id by value and reads nothing of this (it used to read account_id_ through a captured
-    // this, a use-after-free at every logout). The targets it writes are the account's current session's, if any.
+    // The callback runs on a DB delay thread after the DELETE, when this object (a WorldSession member, saved from its
+    // destructor) is gone. It captures the account id and a copy of this session's targets, taken here while the object
+    // is alive on the destroying thread, and writes that copy: the departing session's set is the account's last state
+    // for this logout (a newer session on the account writes its own at its own logout). It used to read account_id_
+    // through a captured this (use-after-free) and to call sWorld.FindSession and read a live session's targets_ from
+    // the delay thread while the world thread could change them (a data race).
     std::uint32_t const accountId = account_id_;
-    std::function<void(bool)> callback = [accountId](bool /*result*/)
+    std::vector<std::pair<std::uint32_t, std::uint64_t>> const snapshot(targets_.begin(), targets_.end());
+    std::function<void(bool)> callback = [accountId, snapshot](bool /*result*/)
     {
-        auto sess = sWorld.FindSession(accountId);
-
-        if (sess)
-        {
-            for (const auto& target : sess->GetWhisperTargets().targets_)
-            {
-                CharacterDatabase.PExecute("INSERT INTO `whisper_targets` (`account`, `target_guid`, `time`) VALUES (%u, %u, %u)", accountId, target.first, target.second);
-            }
-        }
+        for (const auto& target : snapshot)
+            CharacterDatabase.PExecute("INSERT INTO `whisper_targets` (`account`, `target_guid`, `time`) VALUES (%u, %u, %u)", accountId, target.first, target.second);
     };
 
     CharacterDatabase.PExecuteCallback("DELETE FROM `whisper_targets` WHERE `account` = %u", &callback, account_id_);
