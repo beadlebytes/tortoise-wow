@@ -280,6 +280,15 @@ MapUpdate.HeadlessGridActivationDistance = 0
 # set, the same value here (for example 100) stops the patrols from keeping most of a
 # continent updating for nobody.
 MapUpdate.ActiveObjectGridActivationDistance = 0
+
+# MapUpdate.HeadlessCombatReach
+# Yards around a headless player (a bot) in combat on a continent inside which creatures and objects
+# are kept updated, while no real player (and no AiPlayerbot.TestAnchor) is within the continents'
+# visibility distance of it. 0 = the full grid activation distance, as before (default). A value below
+# one cell (33.3) counts as one cell. Mind vision and mind control keep the full distance. Read once.
+# Logs "K-5 combat reach map M (60 s): ..." each minute, and any creature hostile to a capped bot that
+# stands outside every updated cell for 120 s ("K-5: <creature> in combat outside every updated cell").
+MapUpdate.HeadlessCombatReach = 0
 MapUpdate.ReduceVisDist.Tick = 190
 MapUpdate.IncreaseVisDist.Tick = 130
 MapUpdate.MinVisibilityDistance = 55

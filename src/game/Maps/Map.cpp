@@ -63,6 +63,7 @@
 #include "LFGMgr.h"
 #include "Geometry.h"
 #include "CreatureGroups.h"
+#include "ThreatManager.h"
 #include "Logging/DatabaseLogger.hpp"
 #include "PerfStats.h"
 #include "Config/Config.h"
@@ -744,6 +745,161 @@ void SetPlayerCellSleep(uint32 guidLow, bool asleep)
         g_cellSleepBits[guidLow >> 6].fetch_and(~bit, std::memory_order_relaxed);
 }
 
+// K-5 (planner 2026-12-19; mangosd.conf MapUpdate.HeadlessCombatReach, default 0 = off, read once): a headless player
+// in combat keeps the full grid activation distance around itself updating (250 yd on the continents, about 16x16
+// cells). At N yards, a bot in combat with no real player and no test anchor within the continents' visibility
+// distance keeps N yards (at least one cell) instead. Mind vision and mind control keep the full reach, as below. The
+// creatures it fights stand within aggro range, so their cells stay updated; a hostile outside every updated cell (a
+// fleeing or far-pulled creature) stands still until someone comes near, and is logged when that lasts 120 s. The
+// real players' spots are taken on the map's own thread before each continent cell pass (PrepareCombatReach); the
+// module sets the test anchor once (SetCellAnchorSpot). Each continent's state is touched only by its own thread.
+namespace
+{
+float HeadlessCombatReach()
+{
+    static float const reach = []()
+    {
+        int const yards = std::max(0, sConfig.GetIntDefault("MapUpdate.HeadlessCombatReach", 0));
+        sLog.outString("run switch MapUpdate.HeadlessCombatReach: %d yd%s", yards, yards ? "" : " (off)");
+        return float(yards);
+    }();
+    return reach;
+}
+
+struct CombatReachState
+{
+    struct Hostile
+    {
+        uint32 firstMs = 0;
+        uint32 generation = 0;
+        bool logged = false;
+    };
+    std::vector<std::pair<float, float>> viewers; // real players and the test anchor, this pass
+    std::vector<Player*> capped;                  // bots given the capped reach this pass (used before the next one)
+    uint64 cappedPasses = 0;                      // since the last minute line
+    uint64 keptPasses = 0;                        // in combat with a viewer near: the full reach
+    std::unordered_map<uint64, Hostile> outside;  // creature guid: hostile to a capped bot, in no updated cell
+    uint32 generation = 0;
+    uint32 lastCheckMs = 0;
+    uint32 lastLineMs = 0;
+    bool started = false;
+    uint64 loggedTotal = 0;                       // hostiles logged at 120 s, since start
+};
+CombatReachState g_combatReach[2];
+
+std::atomic<bool> g_cellAnchorOn{false};
+uint32 g_cellAnchorMap = 0;
+float g_cellAnchorX = 0.0f;
+float g_cellAnchorY = 0.0f;
+
+bool ViewerNear(CombatReachState const& st, Player const* bot)
+{
+    float const range = World::GetMaxVisibleDistanceOnContinents();
+    float const rangeSq = range * range;
+    for (auto const& spot : st.viewers)
+    {
+        float const dx = bot->GetPositionX() - spot.first;
+        float const dy = bot->GetPositionY() - spot.second;
+        if (dx * dx + dy * dy <= rangeSq)
+            return true;
+    }
+    return false;
+}
+
+// The map's own thread, before a cell pass marks anything (both paths: it also drops the last pass's capped list).
+template<class PlayerRefs>
+void PrepareCombatReach(Map const* map, PlayerRefs& players)
+{
+    if (map->GetId() >= 2 || HeadlessCombatReach() <= 0.0f)
+        return;
+    CombatReachState& st = g_combatReach[map->GetId()];
+    st.viewers.clear();
+    st.capped.clear();
+    for (auto itr = players.begin(); itr != players.end(); ++itr)
+    {
+        Player const* player = itr->getSource();
+        WorldSession const* session = player ? player->GetSession() : nullptr;
+        if (session && !session->IsHeadless())
+            st.viewers.emplace_back(player->GetPositionX(), player->GetPositionY());
+    }
+    if (g_cellAnchorOn.load(std::memory_order_acquire) && g_cellAnchorMap == map->GetId())
+        st.viewers.emplace_back(g_cellAnchorX, g_cellAnchorY);
+}
+
+// The map's own thread, right after the async cell pass marked its cells (before any band runs): once a second, the
+// creatures hostile to a capped bot that stand in no marked cell; once a minute, the line.
+void CheckCombatReach(Map* map)
+{
+    if (map->GetId() >= 2 || HeadlessCombatReach() <= 0.0f)
+        return;
+    CombatReachState& st = g_combatReach[map->GetId()];
+    uint32 const now = WorldTimer::getMSTime();
+    if (!st.started)
+    {
+        st.started = true;
+        st.lastCheckMs = now;
+        st.lastLineMs = now;
+    }
+    if (WorldTimer::getMSTimeDiff(st.lastCheckMs, now) >= 1000)
+    {
+        st.lastCheckMs = now;
+        uint32 const generation = ++st.generation;
+        for (Player* bot : st.capped)
+        {
+            if (!bot->IsInWorld() || bot->FindMap() != map)
+                continue;
+            for (HostileReference* ref = bot->GetHostileRefManager().getFirst(); ref; ref = ref->next())
+            {
+                Unit* unit = ref->getSourceUnit();
+                if (!unit || !unit->IsCreature() || !unit->IsInWorld() || unit->FindMap() != map)
+                    continue;
+                CellPair const cell = MaNGOS::ComputeCellPair(unit->GetPositionX(), unit->GetPositionY());
+                if (map->isCellMarked(cell.y_coord * TOTAL_NUMBER_OF_CELLS_PER_MAP + cell.x_coord))
+                    continue;
+                CombatReachState::Hostile& hostile = st.outside[unit->GetObjectGuid().GetRawValue()];
+                if (hostile.generation == 0)
+                    hostile.firstMs = now;
+                hostile.generation = generation;
+                uint32 const outsideMs = WorldTimer::getMSTimeDiff(hostile.firstMs, now);
+                if (!hostile.logged && outsideMs >= 120000)
+                {
+                    hostile.logged = true;
+                    ++st.loggedTotal;
+                    sLog.outString("K-5: %s in combat outside every updated cell for %u s (hostile to bot %s, %.0f yd away, map %u)",
+                        unit->GetGuidStr().c_str(), outsideMs / 1000, bot->GetName(), bot->GetDistance(unit), map->GetId());
+                }
+            }
+        }
+        for (auto itr = st.outside.begin(); itr != st.outside.end();)
+        {
+            if (itr->second.generation != generation)
+                itr = st.outside.erase(itr);
+            else
+                ++itr;
+        }
+    }
+    if (WorldTimer::getMSTimeDiff(st.lastLineMs, now) >= 60000)
+    {
+        sLog.outString("K-5 combat reach map %u (%.0f s): cap %.0f yd | capped %llu bot passes, full %llu (a real player or the anchor within %.0f yd) | hostiles outside the updated cells now %u, logged at 120 s %llu since start",
+            map->GetId(), WorldTimer::getMSTimeDiff(st.lastLineMs, now) / 1000.0, HeadlessCombatReach(),
+            (unsigned long long)st.cappedPasses, (unsigned long long)st.keptPasses, World::GetMaxVisibleDistanceOnContinents(),
+            uint32(st.outside.size()), (unsigned long long)st.loggedTotal);
+        st.cappedPasses = 0;
+        st.keptPasses = 0;
+        st.lastLineMs = now;
+    }
+}
+} // namespace
+
+// Module (BotManager.cpp, AiPlayerbot.TestAnchor): the test anchor counts as a real player for K-5. Set once.
+void SetCellAnchorSpot(uint32 mapId, float x, float y)
+{
+    g_cellAnchorMap = mapId;
+    g_cellAnchorX = x;
+    g_cellAnchorY = y;
+    g_cellAnchorOn.store(true, std::memory_order_release);
+}
+
 static float CellUpdateReach(Map const* map, WorldObject const* object)
 {
     float const reach = object->GetGridActivationDistance();
@@ -791,6 +947,27 @@ static float CellUpdateReach(Map const* map, WorldObject const* object)
         {
             g_cellSleepPasses.fetch_add(1, std::memory_order_relaxed);
             return 0.0f; // Cell::CalculateCellArea: the standing cell alone
+        }
+    }
+
+    // K-5: a bot in combat with no real player or test anchor in view keeps the capped reach (same exceptions).
+    float const combatReach = HeadlessCombatReach();
+    if (combatReach > 0.0f && map->GetId() < 2 && player->IsInCombat())
+    {
+        float const capped = std::max(combatReach, static_cast<float>(SIZE_OF_GRID_CELL));
+        WorldSession const* session = player->GetSession();
+        if (capped < reach && session && session->IsHeadless() &&
+            !player->HasAuraType(SPELL_AURA_BIND_SIGHT) && !player->GetCharmerGuid().IsPlayer())
+        {
+            CombatReachState& st = g_combatReach[map->GetId()];
+            if (ViewerNear(st, player))
+                ++st.keptPasses;
+            else
+            {
+                ++st.cappedPasses;
+                st.capped.push_back(const_cast<Player*>(player));
+                return capped;
+            }
         }
     }
 
@@ -1159,6 +1336,7 @@ void FlushCellObjects(CellSourceProfile* prof)
 inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
 {
     resetMarkedCells();
+    PrepareCombatReach(this, m_mapRefManager);
 
     bool const bandProf = GetId() < 2 && CoreProfileIntervalMs() != 0;
     // K-4: a sampled pass marks the same cells and records which kinds marked them.
@@ -1186,6 +1364,7 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
 
         srcProf->Tally();
     }
+    CheckCombatReach(this);
 
     const int nthreads = m_cellThreads->size();
     std::vector<uint32> busyUs;
@@ -1248,6 +1427,7 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
 inline void Map::UpdateActiveCellsSynch(uint32 now, uint32 diff)
 {
     resetMarkedCells();
+    PrepareCombatReach(this, m_mapRefManager); // K-5: the reach rule; the hostile check runs on the async path only
     // the player iterator is stored in the map object
     // to make sure calls to Map::Remove don't invalidate it
     for (m_mapRefIter = m_mapRefManager.begin(); m_mapRefIter != m_mapRefManager.end(); ++m_mapRefIter)
