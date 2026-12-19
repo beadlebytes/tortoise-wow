@@ -579,6 +579,41 @@ bool MySqlPreparedStatement::execute()
         g_lastMySqlErrno = mysql_stmt_errno(m_stmt);
         sLog.outError("SQL: cannot execute '%s'", m_szFmt.c_str());
         sLog.outError("SQL ERROR: %s", mysql_stmt_error(m_stmt));
+        // Name the row (pet duplicate 2026-12-19: the error alone did not say whose): the first integer parameters,
+        // on failure only, never strings. For the character_pet INSERT these are id, entry, owner.
+        std::string args;
+        for (uint32 i = 0; i < m_nParams && i < 3; ++i)
+        {
+            MYSQL_BIND const& bind = m_pInputArgs[i];
+            char text[32] = "?";
+            switch (bind.buffer_type)
+            {
+                case MYSQL_TYPE_TINY:
+                    snprintf(text, sizeof(text), "%d", bind.is_unsigned ? int(*static_cast<uint8 const*>(bind.buffer)) : int(*static_cast<int8 const*>(bind.buffer)));
+                    break;
+                case MYSQL_TYPE_SHORT:
+                    snprintf(text, sizeof(text), "%d", bind.is_unsigned ? int(*static_cast<uint16 const*>(bind.buffer)) : int(*static_cast<int16 const*>(bind.buffer)));
+                    break;
+                case MYSQL_TYPE_LONG:
+                    if (bind.is_unsigned)
+                        snprintf(text, sizeof(text), "%u", *static_cast<uint32 const*>(bind.buffer));
+                    else
+                        snprintf(text, sizeof(text), "%d", *static_cast<int32 const*>(bind.buffer));
+                    break;
+                case MYSQL_TYPE_LONGLONG:
+                    if (bind.is_unsigned)
+                        snprintf(text, sizeof(text), "%llu", (unsigned long long)*static_cast<uint64 const*>(bind.buffer));
+                    else
+                        snprintf(text, sizeof(text), "%lld", (long long)*static_cast<int64 const*>(bind.buffer));
+                    break;
+                default:
+                    break;
+            }
+            args += i ? ", " : "";
+            args += text;
+        }
+        if (!args.empty())
+            sLog.outError("SQL: first parameters: %s", args.c_str());
         return false;
     }
 

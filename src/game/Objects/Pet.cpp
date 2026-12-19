@@ -526,8 +526,12 @@ void Pet::SavePetToDB(PetSaveMode mode)
             (mode >= PET_SAVE_FIRST_STABLE_SLOT && mode <= PET_SAVE_LAST_STABLE_SLOT))
             RemoveAllAuras();
 
-        //save pet's data as one single transaction
-        CharacterDatabase.BeginTransaction();
+        // Save pet's data as one single transaction, in the owner's serial order (pet duplicate 2026-12-19): with no
+        // serial id it ran on any DB worker, so two saves of one pet (the summon's, the owner's save right after it,
+        // a re-summon) could run at once; under READ COMMITTED the second DELETE of a row the first has only just
+        // inserted locks nothing, and its INSERT then fails "Duplicate entry '<id>' for key character_pet.PRIMARY".
+        // The owner's id puts every pet save on the worker its Player::SaveToDB uses, one after another.
+        CharacterDatabase.BeginTransaction(ownerLow);
         _SaveSpells();
         _SaveSpellCooldowns();
         _SaveAuras();
