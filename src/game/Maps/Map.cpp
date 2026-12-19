@@ -705,6 +705,39 @@ void Map::UpdateSync(const uint32 diff)
 // controlled by a player (a pet, a possessed creature, an eye) keeps the full
 // distance, and so does every active object that is not a creature or a game
 // object (a far sight target is a dynamic object).
+// K-2 (planner, 2026-12-19; the module's AiPlayerbot.CellSleep, default 0): a pool bot asleep far from every real
+// player keeps only its own cell updating (reach 0). The module sets and clears the flag from its pool pass on the
+// world thread (SetPlayerCellSleep, declared there); Map::Remove clears it, so a bot that leaves a map or logs out
+// starts awake. Nothing sets it while the switch is 0, and then the reach is as before. The flag is only a request:
+// a headless player still gets the full reach in combat, under mind vision or mind control, exactly as above, so a
+// creature that aggroes the sleeper (from the next cell) puts it in combat and the full reach is back next tick.
+// One bit per character guid (guid lows past the limit are never asleep); atomic, read by the cell threads.
+namespace
+{
+constexpr uint32 kCellSleepGuidLimit = 1u << 22;
+std::atomic<uint64> g_cellSleepBits[kCellSleepGuidLimit / 64];
+
+bool PlayerCellSleep(uint32 guidLow)
+{
+    return guidLow < kCellSleepGuidLimit &&
+        (g_cellSleepBits[guidLow >> 6].load(std::memory_order_relaxed) & (uint64(1) << (guidLow & 63))) != 0;
+}
+} // namespace
+
+// Own-cell passes (a sleeper's reach 0), all maps; the COREPROF window prints and clears it.
+std::atomic<uint64> g_cellSleepPasses{0};
+
+void SetPlayerCellSleep(uint32 guidLow, bool asleep)
+{
+    if (guidLow >= kCellSleepGuidLimit)
+        return;
+    uint64 const bit = uint64(1) << (guidLow & 63);
+    if (asleep)
+        g_cellSleepBits[guidLow >> 6].fetch_or(bit, std::memory_order_relaxed);
+    else
+        g_cellSleepBits[guidLow >> 6].fetch_and(~bit, std::memory_order_relaxed);
+}
+
 static float CellUpdateReach(Map const* map, WorldObject const* object)
 {
     float const reach = object->GetGridActivationDistance();
@@ -742,6 +775,19 @@ static float CellUpdateReach(Map const* map, WorldObject const* object)
         return activeReach;
     }
 
+    Player const* player = static_cast<Player const*>(object);
+    if (PlayerCellSleep(player->GetGUIDLow()))
+    {
+        // K-2: the same exceptions as the headless reach below.
+        WorldSession const* session = player->GetSession();
+        if (session && session->IsHeadless() && !player->IsInCombat() &&
+            !player->HasAuraType(SPELL_AURA_BIND_SIGHT) && !player->GetCharmerGuid().IsPlayer())
+        {
+            g_cellSleepPasses.fetch_add(1, std::memory_order_relaxed);
+            return 0.0f; // Cell::CalculateCellArea: the standing cell alone
+        }
+    }
+
     uint32 const configured = sWorld.getConfig(CONFIG_UINT32_MAPUPDATE_HEADLESS_GRID_ACTIVATION_DISTANCE);
     if (!configured)
         return reach;
@@ -753,7 +799,6 @@ static float CellUpdateReach(Map const* map, WorldObject const* object)
     // IsHeadless is fixed for the life of the session, so a real player who
     // loses the connection keeps the full reach, and nothing here is written
     // by another thread.
-    Player const* player = static_cast<Player const*>(object);
     WorldSession const* session = player->GetSession();
     if (!session || !session->IsHeadless() || player->IsInCombat())
         return reach;
@@ -1145,6 +1190,7 @@ namespace
         uint32 updates = 0;
         uint32 extraPlayerUpdates = 0;
         uint64 players = 0;
+        uint64 marked = 0; // K-2: cells marked by the latest cell pass, summed per update
         std::chrono::steady_clock::time_point windowStart = std::chrono::steady_clock::now();
     };
 
@@ -1385,18 +1431,20 @@ void Map::Update(uint32 t_diff)
         prof.maxUs = std::max(prof.maxUs, us);
         prof.extraPlayerUpdates += additionnalUpdateCounts;
         prof.players += m_mapRefManager.getSize();
+        prof.marked += marked_cells.count();
         ++prof.updates;
         uint32 const windowMs = uint32(std::chrono::duration_cast<std::chrono::milliseconds>(diagProfLast - prof.windowStart).count());
         if (windowMs >= CoreProfileIntervalMs())
         {
             double const n = double(prof.updates) * 1000.0;
-            sLog.out(LOG_PERFORMANCE, "COREPROF map %u: %u updates in %.1f s, %u players | avg %.2f ms, work %.2f ms, max %.1f ms | scripts %.2f | sess %.2f | players %.2f | cells %.2f | objupd %.2f | reloc %.2f | players2 %.2f | corpses %.2f | wait %.2f (%u extra player updates) | grids %.2f | tail %.2f",
+            sLog.out(LOG_PERFORMANCE, "COREPROF map %u: %u updates in %.1f s, %u players | avg %.2f ms, work %.2f ms, max %.1f ms | scripts %.2f | sess %.2f | players %.2f | cells %.2f | objupd %.2f | reloc %.2f | players2 %.2f | corpses %.2f | wait %.2f (%u extra player updates) | grids %.2f | tail %.2f | marked %.0f",
                 GetId(), prof.updates, windowMs / 1000.0, uint32(prof.players / prof.updates),
                 prof.totalUs / n, (prof.totalUs - prof.us[MapProfile::WAIT]) / n, prof.maxUs / 1000.0,
                 prof.us[MapProfile::SCRIPTS] / n, prof.us[MapProfile::SESS] / n, prof.us[MapProfile::PLAYERS] / n,
                 prof.us[MapProfile::CELLS] / n, prof.us[MapProfile::OBJUPD] / n, prof.us[MapProfile::RELOC] / n,
                 prof.us[MapProfile::PLAYERS2] / n, prof.us[MapProfile::CORPSES] / n, prof.us[MapProfile::WAIT] / n,
-                prof.extraPlayerUpdates, prof.us[MapProfile::GRIDS] / n, prof.us[MapProfile::TAIL] / n);
+                prof.extraPlayerUpdates, prof.us[MapProfile::GRIDS] / n, prof.us[MapProfile::TAIL] / n,
+                double(prof.marked) / prof.updates);
             if (GetId() == 0)
             {
                 uint64 const skipped = g_objupdValuesSkipped.exchange(0, std::memory_order_relaxed);
@@ -1406,6 +1454,8 @@ void Map::Update(uint32 t_diff)
                 sLog.out(LOG_PERFORMANCE, "COREPROF client data for headless viewers (mode %u, all maps, %.1f s): values blocks %llu skipped, %llu built | create %llu skipped | destroy %llu skipped",
                     HeadlessClientDataMode(), windowMs / 1000.0, (unsigned long long)skipped, (unsigned long long)built,
                     (unsigned long long)createSkipped, (unsigned long long)destroySkipped);
+                sLog.out(LOG_PERFORMANCE, "COREPROF cell sleep (all maps, %.1f s): %llu own-cell passes",
+                    windowMs / 1000.0, (unsigned long long)g_cellSleepPasses.exchange(0, std::memory_order_relaxed));
             }
             prof = MapProfile();
         }
@@ -1546,6 +1596,8 @@ void ScriptedEvent::SendEventToAllTargets(uint32 uiData)
 
 void Map::Remove(Player *player, bool remove)
 {
+    SetPlayerCellSleep(player->GetGUIDLow(), false); // K-2: a bot that leaves the map starts awake
+
 #ifdef ENABLE_ELUNA
     if (Eluna* eluna = GetEluna())
         eluna->OnPlayerLeave(this, player);
