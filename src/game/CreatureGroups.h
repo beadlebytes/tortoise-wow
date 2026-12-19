@@ -20,6 +20,7 @@
 #define _CREATURE_GROUPS_H
 
 #include "Common.h"
+#include <unordered_map>
 
 class CreatureGroup;
 
@@ -103,8 +104,16 @@ class CreatureGroupsManager
         void RegisterNewGroup(CreatureGroup* group) { m_groups[group->GetOriginalLeaderGuid()] = group; }
         void Load();
         static ObjectGuid ConvertDBGuid(uint32 guidlow);
+        // Keep the guid index in step when a registered (DB) group's members change after load (GM commands).
+        void OnMemberAdded(CreatureGroup* group, ObjectGuid guid);
+        void OnMemberRemoved(CreatureGroup* group, ObjectGuid guid);
     protected:
+        bool IsRegistered(CreatureGroup const* group) const;
+        void RebuildGuidIndex();
         std::map<ObjectGuid, CreatureGroup*> m_groups;
+        // Leader and member guid -> the first group (in m_groups order) that has it: the answer the old scan over
+        // every group gave, in one lookup. Built at the end of Load.
+        std::unordered_map<ObjectGuid, CreatureGroup*> m_groupByGuid;
 };
 
 extern CreatureGroupsManager sCreatureGroupsManager;

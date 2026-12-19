@@ -52,6 +52,9 @@ CreatureGroupMember* CreatureGroup::AddMember(ObjectGuid guid, float followDist,
     member->memberFlags = memberFlags;
     m_options |= memberFlags;
 
+    if (!m_mapCopy)
+        sCreatureGroupsManager.OnMemberAdded(this, guid);
+
     return member;
 }
 
@@ -268,6 +271,8 @@ void CreatureGroup::RemoveMember(ObjectGuid guid)
     {
         delete it->second;
         m_members.erase(it);
+        if (!m_mapCopy)
+            sCreatureGroupsManager.OnMemberRemoved(this, guid);
     }
 }
 
@@ -286,6 +291,8 @@ void CreatureGroup::DisbandGroup(Creature* pMember)
         }
 
         delete it.second;
+        if (!m_mapCopy)
+            sCreatureGroupsManager.OnMemberRemoved(this, it.first);
     }
 
     m_members.clear();
@@ -333,6 +340,7 @@ void CreatureGroupsManager::Load()
 
     // Memory leak, but we cannot delete the loaded groups, since pointer may be present at loaded creatures
     m_groups.clear();
+    m_groupByGuid.clear();
 
     std::unique_ptr<QueryResult> result(WorldDatabase.Query("SELECT `leader_guid`, `member_guid`, `dist`, `angle`, `flags` FROM `creature_groups` ORDER BY `leader_guid`"));
 
@@ -375,6 +383,49 @@ void CreatureGroupsManager::Load()
         }
     }
     while (result->NextRow());
+
+    RebuildGuidIndex();
+    sLog.outString("CREATURE GROUPS: guid index built (%u guids in %u groups)", uint32(m_groupByGuid.size()), uint32(m_groups.size()));
+}
+
+void CreatureGroupsManager::RebuildGuidIndex()
+{
+    m_groupByGuid.clear();
+    for (auto const& itr : m_groups)
+    {
+        m_groupByGuid.emplace(itr.first, itr.second); // emplace keeps the first group, as the old scan did
+        for (auto const& member : itr.second->GetMembers())
+            m_groupByGuid.emplace(member.first, itr.second);
+    }
+}
+
+bool CreatureGroupsManager::IsRegistered(CreatureGroup const* group) const
+{
+    auto const itr = m_groups.find(group->GetOriginalLeaderGuid());
+    return itr != m_groups.end() && itr->second == group;
+}
+
+void CreatureGroupsManager::OnMemberAdded(CreatureGroup* group, ObjectGuid guid)
+{
+    if (IsRegistered(group))
+        m_groupByGuid.emplace(guid, group);
+}
+
+void CreatureGroupsManager::OnMemberRemoved(CreatureGroup* group, ObjectGuid guid)
+{
+    if (!IsRegistered(group))
+        return;
+    auto const itr = m_groupByGuid.find(guid);
+    if (itr == m_groupByGuid.end() || itr->second != group)
+        return;
+    m_groupByGuid.erase(itr);
+    // Another group may still list it (the old scan would find that one next).
+    for (auto const& other : m_groups)
+        if (other.second != group && (other.first == guid || other.second->ContainsGuid(guid)))
+        {
+            m_groupByGuid.emplace(guid, other.second);
+            break;
+        }
 }
 
 void CreatureGroupsManager::LoadCreatureGroup(Creature* creature, CreatureGroup*& group)
@@ -382,14 +433,9 @@ void CreatureGroupsManager::LoadCreatureGroup(Creature* creature, CreatureGroup*
     group = nullptr;
     if (!creature->HasStaticDBSpawnData())
         return;
-    for (const auto& itr : m_groups)
-    {
-        if (itr.first == creature->GetObjectGuid() || itr.second->ContainsGuid(creature->GetObjectGuid()))
-        {
-            group = itr.second;
-            break;
-        }
-    }
+    auto const itr = m_groupByGuid.find(creature->GetObjectGuid());
+    if (itr != m_groupByGuid.end())
+        group = itr->second;
 
     // A static spawn has the same guid in every copy of an instance, so the DB group above is one object for all
     // of them; each instanced map uses its own copy of it instead (continents keep the shared one, as before).
