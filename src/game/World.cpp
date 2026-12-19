@@ -3861,13 +3861,20 @@ void World::LoadAccountData()
         ++count;
     } while (result->NextRow());
 
-    result.reset(LoginDatabase.PQuery("SELECT account, extendedHash FROM system_fingerprint_usage GROUP BY account ORDER BY time DESC"));
+    // Each account's latest fingerprint: newest rows first, the first row per account kept. (GROUP BY account with a
+    // non-grouped extendedHash failed at every start under only_full_group_by, errno 1055, and without that mode
+    // MySQL returned an arbitrary row per account, not the newest.)
+    result.reset(LoginDatabase.PQuery("SELECT account, extendedHash FROM system_fingerprint_usage ORDER BY time DESC"));
     if (result)
     {
+        std::unordered_set<uint32> seen;
         do
         {
             auto fields = result->Fetch();
-            auto accountData = GetAccountData(fields[0].GetUInt32());
+            uint32 const account = fields[0].GetUInt32();
+            if (!seen.insert(account).second)
+                continue;
+            auto accountData = GetAccountData(account);
             accountData->lastExtendedFingerprint = fields[1].GetUInt64();
         } while (result->NextRow());
     }
