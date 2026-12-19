@@ -452,7 +452,8 @@ void CreatureGroupsManager::LoadCreatureGroup(Creature* creature, CreatureGroup*
 
     // A static spawn has the same guid in every copy of an instance, so the DB group above is one object for all
     // of them; each instanced map uses its own copy of it instead (continents keep the shared one, as before).
-    if (group && creature->GetMap() && creature->GetMap()->Instanceable())
+    // PROOF BRANCH ONLY (P3): no per-map copy, so instance copies share the DB group as before 2fb1c4d.
+    if (false && group && creature->GetMap() && creature->GetMap()->Instanceable())
         group = creature->GetMap()->GetCreatureGroupCopy(*group);
 }
 
