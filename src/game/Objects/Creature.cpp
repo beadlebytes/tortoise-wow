@@ -70,7 +70,7 @@
 #endif
 
 void NoteContinentEvade(uint32 mapId); // K-8 diag, Map.cpp
-void NoteContinentLeaveCombat(uint32 mapId, uint64 creatureGuid);
+void NoteContinentLeaveCombat(uint32 mapId, uint64 creatureGuid, uint32 creatureEntry);
 
 
 TrainerSpell const* TrainerSpellData::Find(uint32 spell_id) const
@@ -3347,7 +3347,7 @@ void Creature::RemoveAurasAtReset()
 void Creature::OnLeaveCombat()
 {
     if (IsAlive() && !GetCharmerOrOwnerGuid().IsPlayer())
-        NoteContinentLeaveCombat(GetMapId(), GetObjectGuid().GetRawValue()); // K-8 diag
+        NoteContinentLeaveCombat(GetMapId(), GetObjectGuid().GetRawValue(), GetEntry()); // K-8 diag
     UpdateCombatState(false);
     UpdateCombatWithZoneState(false);
 

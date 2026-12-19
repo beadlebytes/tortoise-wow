@@ -1238,7 +1238,36 @@ enum ContinentEvade : uint32 { EVADE_LEASH, EVADE_VICTIM_DIED, EVADE_NO_TARGET, 
 std::atomic<uint64> g_continentEvades[2][EVADE_KINDS];
 constexpr uint32 kTargetDiedMs = 10000;
 std::mutex g_targetDiedLock;
-std::unordered_map<uint64, uint32> g_targetDiedAt; // creature guid -> when a unit on its threat list died (T4: locked)
+// creature guid -> when a unit on its threat list died, and that unit (VictimKey) (T4: locked)
+struct TargetDied { uint32 ms; uint64 victim; };
+std::unordered_map<uint64, TargetDied> g_targetDiedAt;
+// K-8 diag (R147: one map-1 window read victimDied= 242026 against 20-50): per continent and window, the "victim died"
+// evades by creature entry and by victim, so the top of each names a die/leave-combat loop. g_targetDiedLock.
+std::unordered_map<uint32, uint64> g_diedByEntry[2];
+std::unordered_map<uint64, uint64> g_diedByVictim[2];
+
+// "creature <entry> xN, victim player <guid>|creature <entry> xN", or "-" when the window had none; clears both.
+std::string TakeVictimDiedTop(uint32 mapId)
+{
+    std::lock_guard<std::mutex> guard(g_targetDiedLock);
+    std::pair<uint32, uint64> entryTop{0, 0};
+    for (auto const& e : g_diedByEntry[mapId])
+        if (e.second > entryTop.second)
+            entryTop = e;
+    std::pair<uint64, uint64> victimTop{0, 0};
+    for (auto const& v : g_diedByVictim[mapId])
+        if (v.second > victimTop.second)
+            victimTop = v;
+    g_diedByEntry[mapId].clear();
+    g_diedByVictim[mapId].clear();
+    if (!entryTop.second)
+        return "-";
+    char out[128];
+    snprintf(out, sizeof(out), "creature %u x%llu, victim %s %u x%llu", entryTop.first,
+        (unsigned long long)entryTop.second, (victimTop.first >> 32) ? "player" : "creature",
+        uint32(victimTop.first & 0xFFFFFFFF), (unsigned long long)victimTop.second);
+    return out;
+}
 
 void NoteContinentEvade(uint32 mapId) // Creature::Update: leash or unreachable target
 {
@@ -1246,19 +1275,20 @@ void NoteContinentEvade(uint32 mapId) // Creature::Update: leash or unreachable 
         g_continentEvades[mapId][EVADE_LEASH].fetch_add(1, std::memory_order_relaxed);
 }
 
-void NoteContinentTargetDied(uint64 creatureGuid) // Unit::SetDeathState(JUST_DIED), a continent unit
+// victimKey: (1 << 32) | guid low for a player, the entry for a creature.
+void NoteContinentTargetDied(uint64 creatureGuid, uint64 victimKey) // Unit::SetDeathState(JUST_DIED), a continent unit
 {
     uint32 const now = WorldTimer::getMSTime();
     std::lock_guard<std::mutex> guard(g_targetDiedLock);
     if (g_targetDiedAt.size() > 50000)
     {
         for (auto itr = g_targetDiedAt.begin(); itr != g_targetDiedAt.end();)
-            itr = WorldTimer::getMSTimeDiff(itr->second, now) > kTargetDiedMs ? g_targetDiedAt.erase(itr) : std::next(itr);
+            itr = WorldTimer::getMSTimeDiff(itr->second.ms, now) > kTargetDiedMs ? g_targetDiedAt.erase(itr) : std::next(itr);
     }
-    g_targetDiedAt[creatureGuid] = now;
+    g_targetDiedAt[creatureGuid] = TargetDied{now, victimKey};
 }
 
-void NoteContinentLeaveCombat(uint32 mapId, uint64 creatureGuid) // Creature::OnLeaveCombat
+void NoteContinentLeaveCombat(uint32 mapId, uint64 creatureGuid, uint32 creatureEntry) // Creature::OnLeaveCombat
 {
     if (mapId >= 2)
         return;
@@ -1268,7 +1298,12 @@ void NoteContinentLeaveCombat(uint32 mapId, uint64 creatureGuid) // Creature::On
         auto const itr = g_targetDiedAt.find(creatureGuid);
         if (itr != g_targetDiedAt.end())
         {
-            died = WorldTimer::getMSTimeDiff(itr->second, WorldTimer::getMSTime()) <= kTargetDiedMs;
+            died = WorldTimer::getMSTimeDiff(itr->second.ms, WorldTimer::getMSTime()) <= kTargetDiedMs;
+            if (died)
+            {
+                ++g_diedByEntry[mapId][creatureEntry];
+                ++g_diedByVictim[mapId][itr->second.victim];
+            }
             g_targetDiedAt.erase(itr);
         }
     }
@@ -2554,12 +2589,13 @@ void Map::Update(uint32 t_diff)
                 uint64 const evLeash = g_continentEvades[GetId()][EVADE_LEASH].exchange(0, std::memory_order_relaxed);
                 uint64 const evDied = g_continentEvades[GetId()][EVADE_VICTIM_DIED].exchange(0, std::memory_order_relaxed);
                 uint64 const evLost = g_continentEvades[GetId()][EVADE_NO_TARGET].exchange(0, std::memory_order_relaxed);
-                char k8[288];
-                snprintf(k8, sizeof(k8), " | farCombatCells= %.0f farCombatUpdatedThisPass= %.0f (turn %.0f, forced %.0f, paced %.0f; every %u) evades= %llu (leash %llu, noTarget %llu) victimDied= %llu",
+                std::string const diedTop = TakeVictimDiedTop(GetId());
+                char k8[448];
+                snprintf(k8, sizeof(k8), " | farCombatCells= %.0f farCombatUpdatedThisPass= %.0f (turn %.0f, forced %.0f, paced %.0f; every %u) evades= %llu (leash %llu, noTarget %llu) victimDied= %llu (top %s)",
                     farWin.winCombat / fp, (farWin.winCombatTurn + farWin.winCombatForced + farWin.winCombatPaced) / fp,
                     farWin.winCombatTurn / fp, farWin.winCombatForced / fp, farWin.winCombatPaced / fp, farWin.combatEvery,
                     (unsigned long long)(evLeash + evLost), (unsigned long long)evLeash, (unsigned long long)evLost,
-                    (unsigned long long)evDied);
+                    (unsigned long long)evDied, diedTop.c_str());
                 sLog.out(LOG_PERFORMANCE, "COREPROF cell sources map %u (%llu sampled passes; per pass, kind objects: cells marked/marked by it alone): marked %.0f%s | objects in updated cells: creatures %.0f, game objects %.0f, dynamic %.0f | farCells= %.0f updatedThisPass= %.0f (turn %.0f, forced %.0f; every %u)%s%s",
                     GetId(), (unsigned long long)src.passes, src.marked / p, kinds.c_str(),
                     src.objects[0].load(std::memory_order_relaxed) / p, src.objects[1].load(std::memory_order_relaxed) / p,
