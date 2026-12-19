@@ -73,6 +73,13 @@ struct ResonanceCascadeProcData
     uint32 lastArcaneExplosionTime = 0;
 };
 
+// Resonance Cascade's per-caster proc state. Procs run on every map thread (instances update in parallel), so the
+// map is locked; entries idle for a minute are swept once it grows past kResonanceSweepSize, so it no longer grows
+// with every mage that ever procced.
+static std::map<ObjectGuid, ResonanceCascadeProcData> s_resonanceCascadeProcs;
+static std::mutex s_resonanceCascadeProcsMutex;
+static size_t const kResonanceSweepSize = 256;
+
 template <class T>
 SpellScript* GetSpellScript(SpellEntry const*)
 {
@@ -377,32 +384,48 @@ struct spell_mage_resonance_cascade : public AuraScript
         if (!duplicatedDamage)
             return SPELL_AURA_PROC_FAILED;
 
-        static std::map<ObjectGuid, ResonanceCascadeProcData> consecutiveProcsMap;
-        ResonanceCascadeProcData& procData = consecutiveProcsMap[owner->GetObjectGuid()];
-
-        if (procSpell->IsFitToFamilyMask(UI64LIT(1) << CF_MAGE_ARCANE_EXPLOSION))
         {
-            Spell* currentSpell = owner->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            // The lock covers the bookkeeping only: the cast below can proc this aura again on this thread.
+            std::lock_guard<std::mutex> guard(s_resonanceCascadeProcsMutex);
+            time_t const gameNow = sWorld.GetGameTime();
             uint32 const now = WorldTimer::getMSTime();
-            if (currentSpell && currentSpell->m_spellInfo == procSpell)
+            if (s_resonanceCascadeProcs.size() > kResonanceSweepSize)
             {
-                if (procData.lastArcaneExplosion == currentSpell &&
-                    WorldTimer::getMSTimeDiff(procData.lastArcaneExplosionTime, now) < IN_MILLISECONDS)
-                    return SPELL_AURA_PROC_FAILED;
-
-                procData.lastArcaneExplosion = currentSpell;
-                procData.lastArcaneExplosionTime = now;
+                for (auto it = s_resonanceCascadeProcs.begin(); it != s_resonanceCascadeProcs.end();)
+                {
+                    if (it->second.lastProc + 60 < gameNow &&
+                        WorldTimer::getMSTimeDiff(it->second.lastArcaneExplosionTime, now) > 60 * IN_MILLISECONDS)
+                        it = s_resonanceCascadeProcs.erase(it);
+                    else
+                        ++it;
+                }
             }
+
+            ResonanceCascadeProcData& procData = s_resonanceCascadeProcs[owner->GetObjectGuid()];
+
+            if (procSpell->IsFitToFamilyMask(UI64LIT(1) << CF_MAGE_ARCANE_EXPLOSION))
+            {
+                Spell* currentSpell = owner->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                if (currentSpell && currentSpell->m_spellInfo == procSpell)
+                {
+                    if (procData.lastArcaneExplosion == currentSpell &&
+                        WorldTimer::getMSTimeDiff(procData.lastArcaneExplosionTime, now) < IN_MILLISECONDS)
+                        return SPELL_AURA_PROC_FAILED;
+
+                    procData.lastArcaneExplosion = currentSpell;
+                    procData.lastArcaneExplosionTime = now;
+                }
+            }
+
+            if ((procData.lastProc + 3) < gameNow)
+                procData.count = 0;
+
+            if (procData.count >= 4)
+                return SPELL_AURA_PROC_FAILED;
+
+            procData.lastProc = gameNow;
+            ++procData.count;
         }
-
-        if ((procData.lastProc + 3) < sWorld.GetGameTime())
-            procData.count = 0;
-
-        if (procData.count >= 4)
-            return SPELL_AURA_PROC_FAILED;
-
-        procData.lastProc = sWorld.GetGameTime();
-        ++procData.count;
         owner->CastCustomSpell(victim, procSpell, &duplicatedDamage, nullptr, nullptr, true);
         return SPELL_AURA_PROC_OK;
     }
