@@ -89,9 +89,20 @@ void ChannelBroadcaster::DisableSendingMessages()
 	}
 }
 
+// MessageQueue is a single-producer, single-consumer queue (moodycamel::ReaderWriterQueue): the worker thread is
+// the one consumer, but Channel::AsyncSay enqueues from every thread that handles a channel message (the world
+// thread, map threads, the bot module's turns). The producers take this lock so the queue sees one at a time.
+static std::mutex& EnqueueLock()
+{
+	static std::mutex lock;
+	return lock;
+}
+
 void ChannelBroadcaster::EnqueueMessage(std::string&& Message, const std::string& ChannelName, ObjectGuid PlayerGuid, uint32 Language, Team ChannelTeam, bool bSkipChecks)
 {
-	MessageQueue.enqueue(ChannelMessage{std::move(Message), ChannelName, PlayerGuid, Language, ChannelTeam, bSkipChecks });
+	ChannelMessage msg{std::move(Message), ChannelName, PlayerGuid, Language, ChannelTeam, bSkipChecks };
+	std::lock_guard<std::mutex> guard(EnqueueLock());
+	MessageQueue.enqueue(std::move(msg));
 }
 
 void ChannelBroadcaster::ThreadProc()
