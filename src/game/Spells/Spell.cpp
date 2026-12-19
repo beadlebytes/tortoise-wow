@@ -181,7 +181,8 @@ void SpellCastTargets::Update(WorldObject* pCaster)
 {
     m_GOTarget   = m_GOTargetGUID ? pCaster->GetMap()->GetGameObject(m_GOTargetGUID) : nullptr;
     m_unitTarget = m_unitTargetGUID ?
-                   (m_unitTargetGUID == pCaster->GetObjectGuid() ? pCaster->ToUnit() : ObjectAccessor::GetUnit(*pCaster, m_unitTargetGUID)) :
+                   (m_unitTargetGUID == pCaster->GetObjectGuid() ? pCaster->ToUnit() :
+                    OnCastersMapOrNull(pCaster, ObjectAccessor::GetUnit(*pCaster, m_unitTargetGUID), "spell target off-map")) :
                    nullptr;
 
     m_itemTarget = nullptr;
@@ -1126,7 +1127,8 @@ void Spell::AddUnitTarget(ObjectGuid unitGuid, SpellEffectIndex effIndex)
 
 void Spell::CheckAtDelay(TargetInfo* pInf)
 {
-    Unit* pTarget = m_caster->GetObjectGuid() == pInf->targetGUID ? m_casterUnit : ObjectAccessor::GetUnit(*m_caster, pInf->targetGUID);
+    Unit* pTarget = m_caster->GetObjectGuid() == pInf->targetGUID ? m_casterUnit :
+        OnCastersMapOrNull(m_caster, ObjectAccessor::GetUnit(*m_caster, pInf->targetGUID), "spell target off-map");
     if (!pTarget)
         return;
 
@@ -3741,7 +3743,8 @@ void Spell::cancel()
                     continue;
                 if (ihit.missCondition == SPELL_MISS_NONE)
                 {
-                    Unit* unit = m_caster->GetObjectGuid() == ihit.targetGUID ? m_casterUnit : ObjectAccessor::GetUnit(*m_caster, ihit.targetGUID);
+                    Unit* unit = m_caster->GetObjectGuid() == ihit.targetGUID ? m_casterUnit :
+                        OnCastersMapOrNull(m_caster, ObjectAccessor::GetUnit(*m_caster, ihit.targetGUID), "spell target off-map");
                     if (unit && unit->IsAlive())
                         unit->RemoveAurasByCasterSpell(m_spellInfo->Id, m_caster->GetObjectGuid());
                 }
@@ -5031,7 +5034,7 @@ void Spell::SendChannelUpdate(uint32 time, bool interrupted)
         ObjectGuid target_guid = m_casterUnit ? m_casterUnit->GetChannelObjectGuid() : ObjectGuid();
         if (target_guid != m_caster->GetObjectGuid() && target_guid.IsUnit())
         {
-            if (Unit* target = ObjectAccessor::GetUnit(*m_caster, target_guid))
+            if (Unit* target = OnCastersMapOrNull(m_caster, ObjectAccessor::GetUnit(*m_caster, target_guid), "spell target off-map"))
                 // Remove single target auras on target now if they expired
                 target->RemoveAurasByChannelledSpell(m_spellInfo->Id, m_caster->GetObjectGuid(), interrupted);
         }
@@ -7735,7 +7738,8 @@ void Spell::DelayedChannel()
 
         if (ihit.missCondition == SPELL_MISS_NONE)
         {
-            if (Unit* unit = m_caster->GetObjectGuid() == ihit.targetGUID ? m_casterUnit : ObjectAccessor::GetUnit(*m_caster, ihit.targetGUID))
+            if (Unit* unit = m_caster->GetObjectGuid() == ihit.targetGUID ? m_casterUnit :
+                    OnCastersMapOrNull(m_caster, ObjectAccessor::GetUnit(*m_caster, ihit.targetGUID), "spell target off-map"))
                 unit->DelaySpellAuraHolder(m_spellInfo->Id, delaytime, m_caster->GetObjectGuid());
         }
     }
