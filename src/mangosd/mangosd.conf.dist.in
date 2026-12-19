@@ -299,6 +299,18 @@ MapUpdate.HeadlessCombatReach = 0
 # Logs "K-6 far cells map M (60 s, every N): ..." each minute; with COREPROF the
 # "COREPROF cell sources" line adds farCells= and updatedThisPass=.
 MapUpdate.FarCellUpdateEvery = 1
+
+# MapUpdate.PetFollowsOwnerReach
+# On the continents, a creature owned or controlled by a bot (its pets, demons, guardians, charms) keeps
+# its owner's update reach, measured from the creature, instead of the full grid activation distance:
+# its own cell while the bot sleeps (K-2), MapUpdate.HeadlessGridActivationDistance while it is awake, and
+# in combat MapUpdate.HeadlessCombatReach (the full reach while that is 0, or with a real player or the test
+# anchor in view). A creature someone looks through, or a bot a real player controls or looks through, keeps
+# the full reach. With MapUpdate.FarCellUpdateEvery > 1 such a creature's cells keep the full rate only in
+# combat. 0 = off (default, as before), 1 = on. Re-read every 10 s (".reload config"; logs "run switch ...").
+# With COREPROF the "COREPROF cell sources" line ends with "bot creatures (switch N): ..." and the bot pets
+# more than 40 yd from their owner.
+MapUpdate.PetFollowsOwnerReach = 0
 MapUpdate.ReduceVisDist.Tick = 190
 MapUpdate.IncreaseVisDist.Tick = 130
 MapUpdate.MinVisibilityDistance = 55

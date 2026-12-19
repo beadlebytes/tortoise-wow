@@ -794,7 +794,7 @@ std::atomic<uint32> g_cellAnchorMap{0};
 std::atomic<float> g_cellAnchorX{0.0f};
 std::atomic<float> g_cellAnchorY{0.0f};
 
-bool ViewerNear(CombatReachState const& st, Player const* bot)
+bool ViewerNear(CombatReachState const& st, WorldObject const* bot)
 {
     float const range = World::GetMaxVisibleDistanceOnContinents();
     float const rangeSq = range * range;
@@ -903,7 +903,126 @@ void SetCellAnchorSpot(uint32 mapId, float x, float y)
     g_cellAnchorOn.store(true, std::memory_order_release);
 }
 
-static float CellUpdateReach(Map const* map, WorldObject const* object)
+// K-7 (planner 2026-12-19; mangosd.conf MapUpdate.PetFollowsOwnerReach, default 0 = off, re-read every 10 s): every
+// pet loaded from the DB is an active object (Pet::LoadPetFromDB), and a creature a player owns or controls kept the
+// full grid activation distance (250 yd on the continents) around itself: more than the headless bot it follows
+// (100 yd awake, its own cell asleep). At 1, a creature whose owner or charmer is a headless player on the same
+// continent takes that owner's reach state, measured from the creature's own position:
+// - the owner asleep (K-2): the creature's own cell;
+// - awake: the headless reach (MapUpdate.HeadlessGridActivationDistance);
+// - the owner or the creature in combat: K-5's capped reach, or the full one while K-5 is off or a real player or
+//   the test anchor stands within the visibility distance;
+// - someone looking through the creature, or a real player looking through or controlling the owner: the full reach.
+// K-6 the same: such a creature's cells keep the full rate only when it or its owner is in combat (or the exceptions),
+// and out of combat it no longer forces an off-turn far cell. The owner is looked up on the map's own thread (cell
+// marking); the band threads only read a bit per owner guid set there.
+namespace
+{
+constexpr uint32 kHeadlessOwnerGuidLimit = 1u << 22;
+std::atomic<uint64> g_headlessOwnerBits[kHeadlessOwnerGuidLimit / 64]; // guids seen as a headless owner (bots stay bots)
+std::atomic<uint32> g_petOwnerReach{0};
+std::atomic<uint32> g_petOwnerReachReadMs{0};
+std::atomic<bool> g_petOwnerReachRead{false};
+std::atomic<bool> g_petOwnerReachLogged{false};
+
+bool PetFollowsOwnerReach()
+{
+    uint32 const now = WorldTimer::getMSTime();
+    uint32 last = g_petOwnerReachReadMs.load(std::memory_order_relaxed);
+    if ((!g_petOwnerReachRead.load(std::memory_order_acquire) || WorldTimer::getMSTimeDiff(last, now) >= 10000) &&
+        g_petOwnerReachReadMs.compare_exchange_strong(last, now, std::memory_order_relaxed))
+    {
+        uint32 const value = sConfig.GetIntDefault("MapUpdate.PetFollowsOwnerReach", 0) > 0 ? 1 : 0;
+        uint32 const old = g_petOwnerReach.exchange(value, std::memory_order_relaxed);
+        if (!g_petOwnerReachLogged.exchange(true, std::memory_order_relaxed))
+            sLog.outString("run switch MapUpdate.PetFollowsOwnerReach: %u (re-read every 10 s)", value);
+        else if (old != value)
+            sLog.outString("run switch MapUpdate.PetFollowsOwnerReach: %u -> %u", old, value);
+        g_petOwnerReachRead.store(true, std::memory_order_release);
+    }
+    return g_petOwnerReach.load(std::memory_order_relaxed) != 0;
+}
+
+bool HeadlessOwnerBit(uint32 guidLow)
+{
+    return guidLow < kHeadlessOwnerGuidLimit &&
+        (g_headlessOwnerBits[guidLow >> 6].load(std::memory_order_relaxed) & (uint64(1) << (guidLow & 63))) != 0;
+}
+
+// The creature's owner or charmer when that is a headless player on this map, else null (the map's own thread).
+Player const* HeadlessOwnerOf(Map const* map, Creature const* creature)
+{
+    ObjectGuid const guid = creature->GetCharmerOrOwnerGuid();
+    if (!guid.IsPlayer())
+        return nullptr;
+    Player const* owner = ObjectAccessor::FindPlayer(guid);
+    if (!owner || !owner->IsInWorld() || owner->FindMap() != map)
+        return nullptr;
+    WorldSession const* session = owner->GetSession();
+    if (!session || !session->IsHeadless())
+        return nullptr;
+    uint32 const guidLow = guid.GetCounter();
+    if (guidLow < kHeadlessOwnerGuidLimit && !HeadlessOwnerBit(guidLow))
+        g_headlessOwnerBits[guidLow >> 6].fetch_or(uint64(1) << (guidLow & 63), std::memory_order_relaxed);
+    return owner;
+}
+
+enum BotCreatureReach : uint8
+{
+    BCR_NONE,           // not a headless player's creature
+    BCR_OWN_CELL,       // the owner asleep
+    BCR_AWAKE,          // the headless reach
+    BCR_COMBAT_CAPPED,  // the owner or the creature in combat, K-5's cap
+    BCR_COMBAT_FULL,    // in combat, K-5 off or a viewer near
+    BCR_KEPT_FULL,      // the exceptions: a viewer, a real player looking through or controlling the owner
+    BCR_OFF,            // the switch is off: the full reach as before
+    BCR_COUNT
+};
+
+// Filled by CellUpdateReach when asked (cell marking): the creature's headless owner, and which reach it took.
+struct BotCreatureInfo
+{
+    Player const* owner = nullptr;
+    BotCreatureReach kind = BCR_NONE;
+};
+
+float BotCreatureReachOf(Map const* map, Creature const* creature, Player const* owner, float reach, BotCreatureReach& kind)
+{
+    if (const_cast<Creature*>(creature)->GetViewPoint().hasViewers() ||
+        owner->HasAuraType(SPELL_AURA_BIND_SIGHT) || owner->GetCharmerGuid().IsPlayer())
+    {
+        kind = BCR_KEPT_FULL;
+        return reach;
+    }
+    if (owner->IsInCombat() || creature->IsInCombat())
+    {
+        float const combatReach = HeadlessCombatReach();
+        if (combatReach > 0.0f && map->GetId() < 2)
+        {
+            float const capped = std::max(combatReach, static_cast<float>(SIZE_OF_GRID_CELL));
+            if (capped < reach && !ViewerNear(g_combatReach[map->GetId()], creature))
+            {
+                kind = BCR_COMBAT_CAPPED;
+                return capped;
+            }
+        }
+        kind = BCR_COMBAT_FULL;
+        return reach;
+    }
+    if (PlayerCellSleep(owner->GetGUIDLow()))
+    {
+        kind = BCR_OWN_CELL;
+        return 0.0f; // Cell::CalculateCellArea: the standing cell alone
+    }
+    kind = BCR_AWAKE;
+    uint32 const configured = sWorld.getConfig(CONFIG_UINT32_MAPUPDATE_HEADLESS_GRID_ACTIVATION_DISTANCE);
+    if (!configured)
+        return reach;
+    return std::min(reach, std::max(static_cast<float>(configured), static_cast<float>(SIZE_OF_GRID_CELL)));
+}
+} // namespace
+
+static float CellUpdateReach(Map const* map, WorldObject const* object, BotCreatureInfo* info = nullptr)
 {
     float const reach = object->GetGridActivationDistance();
     if (!map->IsContinent())
@@ -911,6 +1030,33 @@ static float CellUpdateReach(Map const* map, WorldObject const* object)
 
     if (!object->IsPlayer())
     {
+        // K-7: a headless player's creature takes its owner's reach state (see above). With info (cell marking: K-4's
+        // sampled passes, K-6) the owner is looked up whatever the switch, for the counts.
+        if (object->IsCreature() && static_cast<Creature const*>(object)->GetCharmerOrOwnerGuid().IsPlayer())
+        {
+            bool const on = PetFollowsOwnerReach();
+            if (on || info)
+            {
+                Creature const* creature = static_cast<Creature const*>(object);
+                if (Player const* owner = HeadlessOwnerOf(map, creature))
+                {
+                    if (info)
+                    {
+                        info->owner = owner;
+                        info->kind = BCR_OFF;
+                    }
+                    if (on)
+                    {
+                        BotCreatureReach kind = BCR_NONE;
+                        float const botReach = BotCreatureReachOf(map, creature, owner, reach, kind);
+                        if (info)
+                            info->kind = kind;
+                        return botReach;
+                    }
+                }
+            }
+        }
+
         // Read once: this runs for every active object on every cell update.
         static uint32 const configuredActive = static_cast<uint32>(std::max(0, sConfig.GetIntDefault("MapUpdate.ActiveObjectGridActivationDistance", 0)));
         if (!configuredActive)
@@ -1137,7 +1283,10 @@ struct FarCellBusyCheck
         for (auto itr = m.begin(); !busy && itr != m.end(); ++itr)
         {
             Creature const* creature = itr->getSource();
-            busy = creature->IsInCombat() || creature->GetCharmerOrOwnerGuid().IsPlayer();
+            ObjectGuid const ownerGuid = creature->GetCharmerOrOwnerGuid();
+            // K-7: a headless player's creature out of combat has its owner's rate (the owner's own cells).
+            busy = creature->IsInCombat() || (ownerGuid.IsPlayer() &&
+                !(g_petOwnerReach.load(std::memory_order_relaxed) && HeadlessOwnerBit(ownerGuid.GetCounter())));
         }
     }
 };
@@ -1349,16 +1498,24 @@ enum CellSource : uint8
     CELL_SRC_BOT_COMBAT,      // a headless player in combat
     CELL_SRC_GO,              // an active game object (doors, large objects)
     CELL_SRC_FORMATION,       // an active creature of a formation, out of combat
-    CELL_SRC_CREATURE_COMBAT, // an active creature in combat (the full reach)
-    CELL_SRC_OTHER,           // any other active object (other active creatures, far sight targets)
+    CELL_SRC_CREATURE_COMBAT, // an active creature in combat that no player owns or controls (the full reach)
+    // K-7: what was "other". A creature a player owns or controls is counted by its owner, in or out of combat.
+    CELL_SRC_BOT_PET,         // a headless player's pet
+    CELL_SRC_BOT_SUMMON,      // a headless player's other creature (guardian, totem, summon, charm)
+    CELL_SRC_PLAYER_CREATURE, // a real player's creature (or one whose owner is not on this map)
+    CELL_SRC_ACTIVE_SPAWN,    // any other active creature out of combat (active spawn flag, large AOI)
+    CELL_SRC_DYNOBJ,          // a dynamic object (far sight)
+    CELL_SRC_OTHER,           // anything else
     CELL_SRC_COUNT
 };
+static_assert(CELL_SRC_COUNT <= 16, "CellSourceProfile::mask holds 16 kinds");
 char const* const kCellSourceNames[CELL_SRC_COUNT] =
-    { "player", "bot awake", "bot asleep", "bot combat", "go", "formation", "creature combat", "other" };
+    { "player", "bot awake", "bot asleep", "bot combat", "go", "formation", "creature combat",
+      "bot pet", "bot summon", "player creature", "active spawn", "dynobj", "other" };
 
 struct CellSourceProfile
 {
-    std::vector<uint8> mask;     // per cell: the kinds that marked it (bit per CellSource), zeroed after each tally
+    std::vector<uint16> mask;    // per cell: the kinds that marked it (bit per CellSource), zeroed after each tally
     std::vector<uint32> touched; // the cells with a nonzero mask
     uint32 passCounter = 0;
     uint64 passes = 0;
@@ -1367,15 +1524,18 @@ struct CellSourceProfile
     uint64 any[CELL_SRC_COUNT] = {};
     uint64 alone[CELL_SRC_COUNT] = {};
     std::atomic<uint64> objects[3] = {}; // creatures, game objects, dynamic objects
+    uint64 botReach[BCR_COUNT] = {};     // K-7: headless players' creatures by the reach they took
+    uint64 botPets = 0;                  // K-7: headless players' pets, and those > 40 yd from their owner
+    uint64 botPetsFar = 0;
 
     void Tally()
     {
         for (uint32 cellId : touched)
         {
-            uint8 const m = mask[cellId];
+            uint16 const m = mask[cellId];
             for (uint32 c = 0; c < CELL_SRC_COUNT; ++c)
             {
-                uint8 const bit = uint8(1u << c);
+                uint16 const bit = uint16(1u << c);
                 if (m & bit)
                 {
                     ++any[c];
@@ -1396,13 +1556,16 @@ struct CellSourceProfile
         marked = 0;
         for (uint32 c = 0; c < CELL_SRC_COUNT; ++c)
             sources[c] = any[c] = alone[c] = 0;
+        for (auto& n : botReach)
+            n = 0;
+        botPets = botPetsFar = 0;
         for (auto& n : objects)
             n.store(0, std::memory_order_relaxed);
     }
 };
 CellSourceProfile g_cellSource[2];
 
-CellSource CellSourceOf(WorldObject const* object, float reach)
+CellSource CellSourceOf(WorldObject const* object, float reach, BotCreatureInfo const& info)
 {
     if (object->IsPlayer())
     {
@@ -1419,17 +1582,24 @@ CellSource CellSourceOf(WorldObject const* object, float reach)
     if (object->IsCreature())
     {
         Creature const* creature = static_cast<Creature const*>(object);
+        if (info.owner)
+            return creature->IsPet() ? CELL_SRC_BOT_PET : CELL_SRC_BOT_SUMMON;
+        if (creature->GetCharmerOrOwnerGuid().IsPlayer())
+            return CELL_SRC_PLAYER_CREATURE;
         if (creature->IsInCombat())
             return CELL_SRC_CREATURE_COMBAT;
         if (CreatureGroup* group = creature->GetCreatureGroup())
             if (group->IsFormation())
                 return CELL_SRC_FORMATION;
+        return CELL_SRC_ACTIVE_SPAWN;
     }
+    if (object->GetTypeId() == TYPEID_DYNAMICOBJECT)
+        return CELL_SRC_DYNOBJ;
     return CELL_SRC_OTHER;
 }
 
 // K-6: the sources whose cells keep the full rate (see FarCellUpdateEvery).
-bool FullRateSource(WorldObject const* object, CellSource source)
+bool FullRateSource(WorldObject const* object, CellSource source, BotCreatureInfo const& info)
 {
     if (source == CELL_SRC_PLAYER || source == CELL_SRC_BOT_COMBAT || source == CELL_SRC_CREATURE_COMBAT)
         return true;
@@ -1440,7 +1610,17 @@ bool FullRateSource(WorldObject const* object, CellSource source)
     }
     if (const_cast<WorldObject*>(object)->GetViewPoint().hasViewers())
         return true;
-    return object->IsCreature() && static_cast<Creature const*>(object)->GetCharmerOrOwnerGuid().IsPlayer();
+    if (!object->IsCreature())
+        return false;
+    Creature const* creature = static_cast<Creature const*>(object);
+    if (creature->IsInCombat()) // K-7: an owned creature in combat is no longer counted as "creature combat"
+        return true;
+    if (!creature->GetCharmerOrOwnerGuid().IsPlayer())
+        return false;
+    // K-7: a headless player's creature has its owner's rate.
+    if (info.owner && info.kind != BCR_OFF)
+        return info.owner->IsInCombat() || info.owner->HasAuraType(SPELL_AURA_BIND_SIGHT) || info.owner->GetCharmerGuid().IsPlayer();
+    return true;
 }
 
 // MarkCellsAroundObject plus, when given, the per-cell kind bits (K-4) and the full-rate cells (K-6); the same reach,
@@ -1450,12 +1630,27 @@ void MarkCellsBySource(Map* map, CellSourceProfile* prof, FarCellState* farState
     if (!object || !object->IsInWorld() || !object->IsPositionValid())
         return;
 
-    float const reach = CellUpdateReach(map, object);
-    CellSource const source = CellSourceOf(object, reach);
+    BotCreatureInfo info;
+    float const reach = CellUpdateReach(map, object, &info);
+    CellSource const source = CellSourceOf(object, reach, info);
     if (prof)
+    {
         ++prof->sources[source];
-    bool const full = farState && FullRateSource(object, source);
-    uint8 const bit = uint8(1u << source);
+        if (info.owner)
+        {
+            ++prof->botReach[info.kind];
+            if (source == CELL_SRC_BOT_PET)
+            {
+                ++prof->botPets;
+                float const dx = object->GetPositionX() - info.owner->GetPositionX();
+                float const dy = object->GetPositionY() - info.owner->GetPositionY();
+                if (dx * dx + dy * dy > 40.0f * 40.0f)
+                    ++prof->botPetsFar;
+            }
+        }
+    }
+    bool const full = farState && FullRateSource(object, source, info);
+    uint16 const bit = uint16(1u << source);
     CellArea area = Cell::CalculateCellArea(object->GetPositionX(), object->GetPositionY(), reach);
     for (uint32 x = area.low_bound.x_coord; x <= area.high_bound.x_coord; ++x)
     {
@@ -1465,7 +1660,7 @@ void MarkCellsBySource(Map* map, CellSourceProfile* prof, FarCellState* farState
             map->markCell(cellId);
             if (prof)
             {
-                uint8& m = prof->mask[cellId];
+                uint16& m = prof->mask[cellId];
                 if (!m)
                     prof->touched.push_back(cellId);
                 m |= bit;
@@ -2115,11 +2310,17 @@ void Map::Update(uint32 t_diff)
                 // K-6: per pass over the whole window (every pass, not only the sampled ones); 0 while it is off.
                 FarCellState& farWin = g_farCells[GetId()];
                 double const fp = farWin.winPasses ? double(farWin.winPasses) : 1.0;
-                sLog.out(LOG_PERFORMANCE, "COREPROF cell sources map %u (%llu sampled passes; per pass, kind objects: cells marked/marked by it alone): marked %.0f%s | objects in updated cells: creatures %.0f, game objects %.0f, dynamic %.0f | farCells= %.0f updatedThisPass= %.0f (turn %.0f, forced %.0f; every %u)",
+                // K-7: per sampled pass, the headless players' creatures by the reach they took.
+                char bots[320];
+                snprintf(bots, sizeof(bots), " | bot creatures (switch %u): own cell %.0f, awake %.0f, combat capped %.0f, combat full %.0f, kept full %.0f, as before %.0f | bot pets %.0f, > 40 yd from owner %.0f",
+                    g_petOwnerReach.load(std::memory_order_relaxed), src.botReach[BCR_OWN_CELL] / p, src.botReach[BCR_AWAKE] / p,
+                    src.botReach[BCR_COMBAT_CAPPED] / p, src.botReach[BCR_COMBAT_FULL] / p, src.botReach[BCR_KEPT_FULL] / p,
+                    src.botReach[BCR_OFF] / p, src.botPets / p, src.botPetsFar / p);
+                sLog.out(LOG_PERFORMANCE, "COREPROF cell sources map %u (%llu sampled passes; per pass, kind objects: cells marked/marked by it alone): marked %.0f%s | objects in updated cells: creatures %.0f, game objects %.0f, dynamic %.0f | farCells= %.0f updatedThisPass= %.0f (turn %.0f, forced %.0f; every %u)%s",
                     GetId(), (unsigned long long)src.passes, src.marked / p, kinds.c_str(),
                     src.objects[0].load(std::memory_order_relaxed) / p, src.objects[1].load(std::memory_order_relaxed) / p,
                     src.objects[2].load(std::memory_order_relaxed) / p, farWin.winFar / fp,
-                    (farWin.winTurn + farWin.winForced) / fp, farWin.winTurn / fp, farWin.winForced / fp, farWin.every);
+                    (farWin.winTurn + farWin.winForced) / fp, farWin.winTurn / fp, farWin.winForced / fp, farWin.every, bots);
             }
             src.Reset();
             {
