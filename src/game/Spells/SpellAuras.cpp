@@ -57,6 +57,7 @@
 #include "ScriptObjects.h"
 #include "SpellClassMask.h"
 #include <atomic>
+#include <chrono>
 
 namespace
 {
@@ -71,6 +72,22 @@ namespace
 // charm, possess, Mind Vision, Eagle Eye, Far Sight), ExecuteTeleportFar interrupts casts and drops dynamic objects,
 // and Unit::RemoveFromWorld runs Uncharm (Unit.cpp:8893) for non-channelled charms. A single-target entry left in an
 // off-map caster's list is a guid, not a pointer, and is overwritten by its next cast.
+// R135: 723 lines in a capacity ramp (433 in one minute: buffs on members already summoned into an instance). One
+// line per 30 s at most, from any map thread: the hits since the last line and one sample.
+bool ClaimOffMapLine(std::atomic<uint64>& lastMs, std::atomic<uint64>& sinceLine, uint64& hits)
+{
+    ++sinceLine;
+    uint64 const nowMs = static_cast<uint64>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count()) + 1;
+    uint64 last = lastMs.load();
+    if (last && nowMs - last < 30000)
+        return false;
+    if (!lastMs.compare_exchange_strong(last, nowMs))
+        return false;
+    hits = sinceLine.exchange(0);
+    return true;
+}
+
 Unit* OnTargetsMapOrNull(Unit const* target, Unit* found, char const* what)
 {
     if (!found || found->GetTypeId() != TYPEID_PLAYER || found == target)
@@ -79,11 +96,15 @@ Unit* OnTargetsMapOrNull(Unit const* target, Unit* found, char const* what)
     if (!map || found->FindMap() == map)
         return found;
     static std::atomic<uint64> s_offMap{0};
+    static std::atomic<uint64> s_lineMs{0};
+    static std::atomic<uint64> s_sinceLine{0};
     uint64 const n = ++s_offMap;
-    if (n <= 1000 || (n & (n - 1)) == 0)
-        sLog.outBasic("%s: %s on map %u/%u, %s on map %u/%u (%llu in all)", what,
+    uint64 hits = 0;
+    if (ClaimOffMapLine(s_lineMs, s_sinceLine, hits))
+        sLog.outBasic("%s: %llu since the last line (%llu in all); one: %s on map %u/%u, %s on map %u/%u", what,
+            (unsigned long long)hits, (unsigned long long)n,
             target->GetGuidStr().c_str(), target->GetMapId(), target->GetInstanceId(),
-            found->GetGuidStr().c_str(), found->GetMapId(), found->GetInstanceId(), (unsigned long long)n);
+            found->GetGuidStr().c_str(), found->GetMapId(), found->GetInstanceId());
     return nullptr;
 }
 }
