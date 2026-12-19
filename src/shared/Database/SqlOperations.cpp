@@ -28,10 +28,6 @@
 
 #define LOCK_DB_CONN(conn) SqlConnection::Lock guard(conn)
 
-// The MySQL errno of the last failed statement on this thread: set by MySQLConnection and MySqlPreparedStatement
-// where a statement fails, reset and read by SqlTransaction::Execute below.
-thread_local uint32 g_sqlLastErrno = 0;
-
 /// ---- ASYNC STATEMENTS / TRANSACTIONS ----
 
 bool SqlPlainRequest::Execute(SqlConnection *conn)
@@ -63,41 +59,21 @@ bool SqlTransaction::Execute(SqlConnection *conn)
 
     LOCK_DB_CONN(conn);
 
-    // A deadlock (1213, ER_LOCK_DEADLOCK) rolls the whole transaction back, so InnoDB asks the client to run it again;
-    // before, the transaction (a Player::SaveToDB, mostly its character_aura INSERT) was simply dropped. Run it again
-    // up to kMaxAttempts times; any other error ends it as before.
-    constexpr int kMaxAttempts = 3;
-    constexpr uint32 kDeadlock = 1213;
+    conn->BeginTransaction();
+
     const int nItems = m_queue.size();
-    for (int attempt = 1; ; ++attempt)
+    for (int i = 0; i < nItems; ++i)
     {
-        conn->BeginTransaction();
+        SqlOperation * pStmt = m_queue[i];
 
-        bool failed = false;
-        for (int i = 0; i < nItems; ++i)
+        if(!pStmt->Execute(conn))
         {
-            g_sqlLastErrno = 0;
-            if(!m_queue[i]->Execute(conn))
-            {
-                failed = true;
-                break;
-            }
-        }
-
-        if (!failed)
-            return conn->CommitTransaction();
-
-        uint32 const err = g_sqlLastErrno;
-        conn->RollbackTransaction();
-        if (err != kDeadlock || attempt >= kMaxAttempts)
-        {
-            if (err == kDeadlock)
-                sLog.outErrorDb("SQL: transaction deadlocked %d times, dropped (%d statements)", attempt, nItems);
+            conn->RollbackTransaction();
             return false;
         }
-        sLog.outErrorDb("SQL: transaction deadlocked (1213), running it again (attempt %d of %d, %d statements)",
-            attempt + 1, kMaxAttempts, nItems);
     }
+
+    return conn->CommitTransaction();
 }
 
 SqlPreparedRequest::SqlPreparedRequest(int nIndex, SqlStmtParameters * arg ) : m_nIndex(nIndex), m_param(arg)
