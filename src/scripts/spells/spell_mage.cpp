@@ -309,6 +309,10 @@ struct spell_mage_ignite : public AuraScript
             Player* contributor = ObjectAccessor::FindPlayer(contribution.first);
             if (!contributor || !contributor->IsAlive())
                 continue;
+            // A mage who left this map mid-Ignite adds no threat here (FindPlayer finds players on any map).
+            if (!contributor->IsInWorld() || contributor->GetMapId() != target->GetMapId() ||
+                contributor->GetInstanceId() != target->GetInstanceId())
+                continue;
 
             target->AddThreat(contributor, totalThreat * contribution.second / totalContribution, false, schoolMask, spellProto);
             threatApplied = true;
