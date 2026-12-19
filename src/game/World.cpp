@@ -1955,6 +1955,9 @@ void CheckEggExploit()
 void LoadPlayerEggLoot();
 
     /// Initialize the World
+    // SqlOperations.cpp (D4): allows the deadlock retry on a database; returns the tries in force (1 = off).
+    uint32 AllowDeadlockRetry(Database const* db);
+
     void World::SetInitialWorldSettings()
     {
         const bool enableHttpApi = sConfig.GetIntDefault("HttpApi.Enable", 1) != 0;
@@ -1970,6 +1973,33 @@ void LoadPlayerEggLoot();
         }
         else
             sLog.outString("HTTP API server disabled by config.");
+
+    // D4 (Database.DeadlockRetries): a transaction is retried on a deadlock only when the character DB has no table that
+    // is not InnoDB (a rollback cannot undo a MyISAM row). Checked once here, on the schema's metadata; a table
+    // converted back later turns the retry off at the next start, with its name in this line.
+    if (sConfig.GetIntDefault("Database.DeadlockRetries", 0) > 1)
+    {
+        uint32 notInnoDb = 0;
+        std::string names;
+        std::unique_ptr<QueryResult> engines(CharacterDatabase.Query(
+            "SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() "
+            "AND TABLE_TYPE = 'BASE TABLE' AND (ENGINE IS NULL OR ENGINE <> 'InnoDB')"));
+        if (engines)
+        {
+            do
+            {
+                Field* fields = engines->Fetch();
+                ++notInnoDb;
+                if (names.size() < 300)
+                    names += std::string(names.empty() ? "" : ", ") + fields[0].GetCppString() + " (" + fields[1].GetCppString() + ")";
+            } while (engines->NextRow());
+        }
+        if (notInnoDb)
+            sLog.outError("Database.DeadlockRetries: off, the character DB has %u table(s) that are not InnoDB: %s", notInnoDb, names.c_str());
+        else
+            sLog.outString("Database.DeadlockRetries: the character DB is InnoDB only; a deadlocked transaction gets %u tries",
+                AllowDeadlockRetry(&CharacterDatabase));
+    }
 ///- Initialize the random number generator
     srand((unsigned int)time(nullptr));
 

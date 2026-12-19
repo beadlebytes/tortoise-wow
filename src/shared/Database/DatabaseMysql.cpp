@@ -31,6 +31,9 @@
 #include "Config/Config.h"
 #include <atomic>
 
+// SqlOperations.cpp (D4, Database.DeadlockRetries): this thread's last MySQL error, 0 after a success.
+extern thread_local uint32 g_lastMySqlErrno;
+
 size_t DatabaseMysql::db_count = 0;
 
 void DatabaseMysql::ThreadStart()
@@ -358,6 +361,7 @@ bool MySQLConnection::Execute(const char* sql)
     if (mysql_query(mMysql, sql))
     {
         uint32 lErrno = mysql_errno(mMysql);
+        g_lastMySqlErrno = lErrno;
 
         sLog.outErrorDb( "SQL: %s", sql);
         sLog.outErrorDb("[%u] %s", lErrno, mysql_error(mMysql));
@@ -368,6 +372,7 @@ bool MySQLConnection::Execute(const char* sql)
     }
     else
     {
+        g_lastMySqlErrno = 0;
         BASIC_FILTER_LOG(LOG_FILTER_SQL_TEXT, "[%u ms] SQL: %s", WorldTimer::getMSTimeDiff(_s,WorldTimer::getMSTime()), sql );
     }
 
@@ -378,6 +383,7 @@ bool MySQLConnection::_TransactionCmd(const char *sql)
 {
     if (mysql_query(mMysql, sql))
     {
+        g_lastMySqlErrno = mysql_errno(mMysql);
         sLog.outError("SQL: %s", sql);
         sLog.outError("SQL ERROR: %s", mysql_error(mMysql));
         return false;
@@ -570,6 +576,7 @@ bool MySqlPreparedStatement::execute()
 
     if(mysql_stmt_execute(m_stmt))
     {
+        g_lastMySqlErrno = mysql_stmt_errno(m_stmt);
         sLog.outError("SQL: cannot execute '%s'", m_szFmt.c_str());
         sLog.outError("SQL ERROR: %s", mysql_stmt_error(m_stmt));
         return false;

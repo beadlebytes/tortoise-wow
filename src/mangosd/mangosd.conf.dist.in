@@ -1698,6 +1698,12 @@ Visibility.HeadlessClientData = 0
 # "HONORSAVE bots: stored ... | currency ...".
 Honor.SkipUnchangedBotSaves = 0
 
+# Database.DeadlockRetries. Tries for a character DB transaction whose failure is a deadlock (MySQL 1213), each from
+# a fresh transaction after the rollback, 10 ms x try apart. 0 or 1 = one try, as before (default); at most 5. On only
+# when the startup check finds every character DB table InnoDB ("Database.DeadlockRetries: ..." line at start).
+# A retry that commits logs "SQL transaction committed after N tries"; a lost one "SQL transaction lost after N tries".
+Database.DeadlockRetries = 0
+
 # Visibility.Distance. Visibility distance for different ingame object in different maps. (Max 533)
 
 Visibility.Distance.Continents = 250

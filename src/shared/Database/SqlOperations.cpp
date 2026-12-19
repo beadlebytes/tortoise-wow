@@ -25,6 +25,12 @@
 #include "DatabaseImpl.h"
 #include "Timer.h"
 #include "ThreadPool.h"
+#include "Config/Config.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <thread>
 
 #define LOCK_DB_CONN(conn) SqlConnection::Lock guard(conn)
 
@@ -52,6 +58,50 @@ SqlTransaction::~SqlTransaction()
     }
 }
 
+// D4 (planner's DB track, 2026-12-19): a transaction that hit a deadlock (MySQL 1213, ER_LOCK_DEADLOCK) was rolled back
+// and dropped: 92 saves lost in one night. mangosd.conf Database.DeadlockRetries N (read once; 0 or 1 = one try, as
+// before) runs a transaction up to N times while its failure is 1213, each time from a fresh START TRANSACTION after
+// the ROLLBACK, with 10 ms x attempt between tries (on the DB thread). Only on a database the world allowed at startup
+// (AllowDeadlockRetry): the character DB, after it found no table that is not InnoDB, since a rollback cannot undo a
+// MyISAM row (the reverted ccbce5d retry: double honor rows, a 1062 on the re-run). A retried transaction's statements
+// are the strings and parameters built when it was queued: nothing is read again. The last MySQL errno of this thread
+// comes from MySQLConnection (Execute, the transaction commands, prepared statements). Lines: "SQL transaction
+// committed after N tries (deadlock)" and "SQL transaction lost after N tries (deadlock, M statements)".
+thread_local uint32 g_lastMySqlErrno = 0;
+
+namespace
+{
+std::atomic<Database const*> g_deadlockRetryDb[4] = {};
+
+uint32 DeadlockTries()
+{
+    static uint32 const tries = uint32(std::max(1, std::min(5, sConfig.GetIntDefault("Database.DeadlockRetries", 0))));
+    return tries;
+}
+
+bool DeadlockRetryAllowed(Database const& db)
+{
+    for (auto const& allowed : g_deadlockRetryDb)
+        if (allowed.load(std::memory_order_acquire) == &db)
+            return true;
+    return false;
+}
+} // namespace
+
+// World::SetInitialWorldSettings, after its engine check (declared there). Returns the tries now in force (1 = off).
+uint32 AllowDeadlockRetry(Database const* db)
+{
+    if (DeadlockTries() <= 1 || !db)
+        return 1;
+    for (auto& slot : g_deadlockRetryDb)
+    {
+        Database const* expected = nullptr;
+        if (slot.load() == db || slot.compare_exchange_strong(expected, db))
+            return DeadlockTries();
+    }
+    return 1;
+}
+
 bool SqlTransaction::Execute(SqlConnection *conn)
 {
     if(m_queue.empty())
@@ -59,21 +109,38 @@ bool SqlTransaction::Execute(SqlConnection *conn)
 
     LOCK_DB_CONN(conn);
 
-    conn->BeginTransaction();
-
+    uint32 const tries = DeadlockRetryAllowed(conn->DB()) ? DeadlockTries() : 1;
     const int nItems = m_queue.size();
-    for (int i = 0; i < nItems; ++i)
+    for (uint32 attempt = 1; ; ++attempt)
     {
-        SqlOperation * pStmt = m_queue[i];
+        // A fresh transaction each try: the previous one was rolled back (InnoDB also rolls a deadlock victim back).
+        g_lastMySqlErrno = 0;
+        conn->BeginTransaction();
 
-        if(!pStmt->Execute(conn))
+        bool ok = true;
+        for (int i = 0; i < nItems && ok; ++i)
+            ok = m_queue[i]->Execute(conn);
+        if (ok)
         {
-            conn->RollbackTransaction();
+            ok = conn->CommitTransaction();
+            if (ok)
+            {
+                if (attempt > 1)
+                    sLog.outString("SQL transaction committed after %u tries (deadlock)", attempt);
+                return true;
+            }
+        }
+        uint32 const errNo = g_lastMySqlErrno;
+        conn->RollbackTransaction();
+
+        if (errNo != 1213 || attempt >= tries)
+        {
+            if (errNo == 1213 && tries > 1)
+                sLog.outErrorDb("SQL transaction lost after %u tries (deadlock, %d statements)", attempt, nItems);
             return false;
         }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10 * attempt));
     }
-
-    return conn->CommitTransaction();
 }
 
 SqlPreparedRequest::SqlPreparedRequest(int nIndex, SqlStmtParameters * arg ) : m_nIndex(nIndex), m_param(arg)
