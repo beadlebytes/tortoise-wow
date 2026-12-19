@@ -84,7 +84,9 @@ int main()
         else
             CHECK(on == FAR_RATE_FULL || on == FAR_RATE_COMBAT);
     }
-    CHECK(consistent > 100);
+    // Counted by hand: a player 12 (6 player-fact sets, viewers or not), neither 2 (viewers), a creature 70 (35, viewers
+    // or not): 84. A change here means Consistent() changed.
+    CHECK(consistent == 84);
 
     // The K-8 cases by name.
     Facts bot; bot.player = true; bot.botCombat = true;
