@@ -2675,15 +2675,31 @@ void Creature::LoadCreatureAddon(bool reload)
     }
 }
 
+namespace
+{
+// P11: the per-area "under attack" cooldowns, shared by every map thread (one area's guards can be hit on two
+// continents' threads at once). The check and the stamp are one step under the lock; the packet goes out after it.
+std::unordered_map<uint32, time_t> s_areaAttackedCooldowns;
+std::mutex s_areaAttackedCooldownsLock;
+}
+
 /// Send a message to LocalDefense channel for players opposition team in the zone
 void Creature::SendZoneUnderAttackMessage(Player* attacker)
 {
     uint32 areaId = GetAreaId();
     time_t now = time(nullptr);
-    static std::unordered_map<uint32, time_t> areaAttackedCooldowns;
-    if (areaAttackedCooldowns[areaId] + 10 < now)
+    bool send = false;
     {
-        areaAttackedCooldowns[areaId] = now;
+        std::lock_guard<std::mutex> lock(s_areaAttackedCooldownsLock);
+        time_t& last = s_areaAttackedCooldowns[areaId];
+        if (last + 10 < now)
+        {
+            last = now;
+            send = true;
+        }
+    }
+    if (send)
+    {
         Team enemyTeam = attacker->GetTeam();
 
         WorldPacket data(SMSG_ZONE_UNDER_ATTACK, 4);

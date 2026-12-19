@@ -100,6 +100,7 @@ Player* ObjectAccessor::FindPlayerByNameNotInWorld(const char *name)
     if (!normalizePlayerName(cppname))
         return nullptr;
 
+    std::shared_lock<std::shared_mutex> lock(playerNameLock);
     NameToPlayerPtr::iterator it = playerNameToPlayerPointer.find(cppname);
     if (it != playerNameToPlayerPointer.end())
         return it->second;
@@ -121,6 +122,7 @@ MasterPlayer* ObjectAccessor::FindMasterPlayer(const char *name)
     if (!normalizePlayerName(cppname))
         return nullptr;
 
+    std::shared_lock<std::shared_mutex> lock(playerNameLock);
     NameToMasterPlayerPtr::iterator it = playerNameToMasterPlayerPointer.find(cppname);
     if (it != playerNameToMasterPlayerPointer.end())
         return it->second;
@@ -305,25 +307,30 @@ void ObjectAccessor::RemoveOldCorpses()
 
 ObjectAccessor::NameToPlayerPtr ObjectAccessor::playerNameToPlayerPointer;
 ObjectAccessor::NameToMasterPlayerPtr ObjectAccessor::playerNameToMasterPlayerPointer;
+std::shared_mutex ObjectAccessor::playerNameLock;
 
 void ObjectAccessor::AddObject(Player *player)
 {
     HashMapHolder<Player>::Insert(player);
+    std::unique_lock<std::shared_mutex> lock(playerNameLock);
     playerNameToPlayerPointer[player->GetName()] = player;
 }
 void ObjectAccessor::RemoveObject(Player *player)
 {
     HashMapHolder<Player>::Remove(player);
+    std::unique_lock<std::shared_mutex> lock(playerNameLock);
     playerNameToPlayerPointer.erase(player->GetName());
 }
 void ObjectAccessor::AddObject(MasterPlayer *player)
 {
     HashMapHolder<MasterPlayer>::Insert(player);
+    std::unique_lock<std::shared_mutex> lock(playerNameLock);
     playerNameToMasterPlayerPointer[player->GetName()] = player;
 }
 void ObjectAccessor::RemoveObject(MasterPlayer *player)
 {
     HashMapHolder<MasterPlayer>::Remove(player);
+    std::unique_lock<std::shared_mutex> lock(playerNameLock);
     playerNameToMasterPlayerPointer.erase(player->GetName());
 }
 /// Define the static member of HashMapHolder

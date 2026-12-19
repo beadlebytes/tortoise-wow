@@ -167,6 +167,10 @@ class ObjectAccessor : public MaNGOS::Singleton<ObjectAccessor, MaNGOS::ClassLev
         typedef std::map<std::string, MasterPlayer*> NameToMasterPlayerPtr;
         static NameToPlayerPtr playerNameToPlayerPointer;
         static NameToMasterPlayerPtr playerNameToMasterPlayerPointer;
+        // P10: the two name maps are written at login and logout (world and map threads) and read by name lookups
+        // from chat, whispers and commands (the AsyncPackets thread among them). A leaf lock: readers shared, the
+        // pointer copied out under it; Add/RemoveObject exclusive. Nothing else is taken under it.
+        static std::shared_mutex playerNameLock;
 };
 
 #define sObjectAccessor ObjectAccessor::Instance()
