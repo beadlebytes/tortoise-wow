@@ -1692,6 +1692,12 @@ Visibility.GroupMode = 0
 # viewers" line (with Diag.CoreProfile.IntervalSec).
 Visibility.HeadlessClientData = 0
 
+# Honor.SkipUnchangedBotSaves. A bot (headless session) save skips the honor UPDATE on characters and the
+# character_pvp_currency REPLACE when their values equal what this server process last wrote for it, so the rows
+# stay exact. Real players always write. 0 = always write (default), 1 = skip unchanged bot rows. A line a minute:
+# "HONORSAVE bots: stored ... | currency ...".
+Honor.SkipUnchangedBotSaves = 0
+
 # Visibility.Distance. Visibility distance for different ingame object in different maps. (Max 533)
 
 Visibility.Distance.Continents = 250

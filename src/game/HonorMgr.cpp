@@ -13,10 +13,71 @@
 #include "ObjectAccessor.h"
 #include "CharacterDatabaseCleaner.h"
 
+#include "Config/Config.h"
+#include "WorldSession.h"
+
 #include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <limits>
+#include <mutex>
+#include <unordered_map>
+
+// D1 (planner's DB track, 2026-12-19): every Player::SaveToDB ran HonorMgr::Save, which always wrote the honor UPDATE
+// on `characters` and the `character_pvp_currency` REPLACE: about 700 of each a minute at 2000 bots (R136 slow log),
+// nearly all unchanged. mangosd.conf Honor.SkipUnchangedBotSaves (read once, default 0 = as before): for a headless
+// (bot) session each of the two is skipped when its values equal what this process last wrote for that character, so
+// the rows stay exactly what memory holds and no reader changes (the weekly ranking reads them at startup only:
+// HonorMaintenancer::DoMaintenance runs before anyone is online). A character's first save in a process writes. Real
+// players always write. Saves run on map threads: one leaf mutex. A line a minute, from the saves themselves:
+// "HONORSAVE bots: stored W written S skipped | currency W written S skipped".
+namespace
+{
+struct HonorWritten
+{
+    bool stored = false, currency = false;
+    float rankPoints = 0.0f, lastWeekCP = 0.0f;
+    uint32 standing = 0, highestRank = 0, lastWeekHK = 0, storedHK = 0, storedDK = 0;
+    uint32 honor = 0, conquest = 0, weekly = 0, weekBegin = 0;
+};
+
+struct HonorSaveSkip
+{
+    std::mutex lock;
+    std::unordered_map<uint32, HonorWritten> written; // character guid -> what this process last wrote (bots)
+    uint32 windowStartMs = 0;
+    uint32 storedWritten = 0, storedSkipped = 0, currencyWritten = 0, currencySkipped = 0;
+};
+
+HonorSaveSkip& SaveSkip()
+{
+    static HonorSaveSkip state;
+    return state;
+}
+
+bool SkipUnchangedBotSaves(Player const* owner)
+{
+    static bool const on = sConfig.GetBoolDefault("Honor.SkipUnchangedBotSaves", false);
+    if (!on || !owner)
+        return false;
+    WorldSession const* session = owner->GetSession();
+    return session && session->IsHeadless();
+}
+
+// Under the lock: the minute line.
+void NoteSaveWindow(HonorSaveSkip& s)
+{
+    uint32 const now = WorldTimer::getMSTime();
+    if (!s.windowStartMs)
+        s.windowStartMs = now ? now : 1;
+    if (WorldTimer::getMSTimeDiff(s.windowStartMs, now) < 60000)
+        return;
+    sLog.outString("HONORSAVE bots: stored %u written %u skipped | currency %u written %u skipped (%u characters known)",
+        s.storedWritten, s.storedSkipped, s.currencyWritten, s.currencySkipped, uint32(s.written.size()));
+    s.windowStartMs = now ? now : 1;
+    s.storedWritten = s.storedSkipped = s.currencyWritten = s.currencySkipped = 0;
+}
+} // namespace
 
 #define HONOR_TO_RANK_POINTS 10.0f
 #define CONQUEST_TO_RANK_POINTS 100.0f
@@ -525,6 +586,32 @@ void HonorMgr::SaveStoredData()
     if (!m_owner)
         return;
 
+    if (SkipUnchangedBotSaves(m_owner))
+    {
+        HonorSaveSkip& s = SaveSkip();
+        std::lock_guard<std::mutex> guard(s.lock);
+        NoteSaveWindow(s);
+        HonorWritten& w = s.written[m_owner->GetGUIDLow()];
+        float const rankPoints = finiteAlways(m_rankPoints), lastWeekCP = finiteAlways(m_lastWeekCP);
+        uint32 const highestRank = uint32(m_highestRank.rank);
+        if (w.stored && w.rankPoints == rankPoints && w.standing == m_standing && w.highestRank == highestRank &&
+            w.lastWeekHK == m_lastWeekHK && w.lastWeekCP == lastWeekCP && w.storedHK == m_storedHK &&
+            w.storedDK == m_storedDK)
+        {
+            ++s.storedSkipped;
+            return;
+        }
+        w.stored = true;
+        w.rankPoints = rankPoints;
+        w.standing = m_standing;
+        w.highestRank = highestRank;
+        w.lastWeekHK = m_lastWeekHK;
+        w.lastWeekCP = lastWeekCP;
+        w.storedHK = m_storedHK;
+        w.storedDK = m_storedDK;
+        ++s.storedWritten;
+    }
+
     CharacterDatabase.PExecute("UPDATE `characters` SET `honorRankPoints` = %.1f, `honorStanding` = %u, `honorHighestRank` = %u, "
             "`honorLastWeekHK` = %u, `honorLastWeekCP` = %.1f, `honorStoredHK` = %u, `honorStoredDK` = %u WHERE `guid` = %u",
             finiteAlways(m_rankPoints), m_standing, m_highestRank.rank, m_lastWeekHK,
@@ -582,6 +669,26 @@ void HonorMgr::SaveCurrency()
         return;
 
     ResetCurrencyWeekIfNeeded();
+
+    if (SkipUnchangedBotSaves(m_owner))
+    {
+        HonorSaveSkip& s = SaveSkip();
+        std::lock_guard<std::mutex> guard(s.lock);
+        NoteSaveWindow(s);
+        HonorWritten& w = s.written[m_owner->GetGUIDLow()];
+        if (w.currency && w.honor == m_spendableHonor && w.conquest == m_conquestPoints &&
+            w.weekly == m_weeklySpendableHonor && w.weekBegin == m_currencyWeekBeginDay)
+        {
+            ++s.currencySkipped;
+            return;
+        }
+        w.currency = true;
+        w.honor = m_spendableHonor;
+        w.conquest = m_conquestPoints;
+        w.weekly = m_weeklySpendableHonor;
+        w.weekBegin = m_currencyWeekBeginDay;
+        ++s.currencyWritten;
+    }
 
     CharacterDatabase.PExecute("REPLACE INTO `character_pvp_currency` (`guid`, `honor`, `conquest`, `weekly_honor`, `week_begin_day`) "
         "VALUES (%u, %u, %u, %u, %u)", m_owner->GetGUIDLow(), m_spendableHonor, m_conquestPoints, m_weeklySpendableHonor, m_currencyWeekBeginDay);
