@@ -479,8 +479,18 @@ bool Map::Add(Player *player)
     return true;
 }
 
+namespace
+{
+void ClearHeadlessOwnerBit(uint32 guidLow); // K-7, below
+}
+
 void Map::ExistingPlayerLogin(Player* player)
 {
+    // K-7: a real client that takes over a headless character (reclaim) makes it a real player's again: its creatures
+    // force their far cells as before.
+    if (player->GetSession() && !player->GetSession()->IsHeadless())
+        ClearHeadlessOwnerBit(player->GetGUIDLow());
+
     // Reset visibility list
     for (ObjectGuidSet::const_iterator it = player->m_visibleGUIDs.begin(); it != player->m_visibleGUIDs.end(); ++it)
         if (Player* other = GetPlayer(*it))
@@ -776,7 +786,9 @@ struct CombatReachState
     };
     std::vector<std::pair<float, float>> viewers; // real players and the test anchor, this pass
     std::vector<Player*> capped;                  // bots given the capped reach this pass (used before the next one)
+    std::vector<Creature*> cappedCreatures;       // K-7: bots' creatures given the capped reach this pass
     uint64 cappedPasses = 0;                      // since the last minute line
+    uint64 cappedCreaturePasses = 0;              // K-7
     uint64 keptPasses = 0;                        // in combat with a viewer near: the full reach
     std::unordered_map<uint64, Hostile> outside;  // creature guid: hostile to a capped bot, in no updated cell
     uint32 generation = 0;
@@ -817,6 +829,7 @@ void PrepareCombatReach(Map const* map, PlayerRefs& players)
     CombatReachState& st = g_combatReach[map->GetId()];
     st.viewers.clear();
     st.capped.clear();
+    st.cappedCreatures.clear();
     for (auto itr = players.begin(); itr != players.end(); ++itr)
     {
         Player const* player = itr->getSource();
@@ -846,7 +859,10 @@ void CheckCombatReach(Map* map)
     {
         st.lastCheckMs = now;
         uint32 const generation = ++st.generation;
-        for (Player* bot : st.capped)
+        // K-7: a capped bot's creature too: a mob hit only by the pet has the pet on its threat list, not the owner.
+        std::vector<Unit*> cappedUnits(st.capped.begin(), st.capped.end());
+        cappedUnits.insert(cappedUnits.end(), st.cappedCreatures.begin(), st.cappedCreatures.end());
+        for (Unit* bot : cappedUnits)
         {
             if (!bot->IsInWorld() || bot->FindMap() != map)
                 continue;
@@ -882,11 +898,12 @@ void CheckCombatReach(Map* map)
     }
     if (WorldTimer::getMSTimeDiff(st.lastLineMs, now) >= 60000)
     {
-        sLog.outString("K-5 combat reach map %u (%.0f s): cap %.0f yd | capped %llu bot passes, full %llu (a real player or the anchor within %.0f yd) | hostiles outside the updated cells now %u, logged at 120 s %llu since start",
+        sLog.outString("K-5 combat reach map %u (%.0f s): cap %.0f yd | capped %llu bot passes, full %llu (a real player or the anchor within %.0f yd) | hostiles outside the updated cells now %u, logged at 120 s %llu since start | K-7 capped bot creature passes %llu",
             map->GetId(), WorldTimer::getMSTimeDiff(st.lastLineMs, now) / 1000.0, HeadlessCombatReach(),
             (unsigned long long)st.cappedPasses, (unsigned long long)st.keptPasses, World::GetMaxVisibleDistanceOnContinents(),
-            uint32(st.outside.size()), (unsigned long long)st.loggedTotal);
+            uint32(st.outside.size()), (unsigned long long)st.loggedTotal, (unsigned long long)st.cappedCreaturePasses);
         st.cappedPasses = 0;
+        st.cappedCreaturePasses = 0;
         st.keptPasses = 0;
         st.lastLineMs = now;
     }
@@ -941,6 +958,12 @@ bool PetFollowsOwnerReach()
         g_petOwnerReachRead.store(true, std::memory_order_release);
     }
     return g_petOwnerReach.load(std::memory_order_relaxed) != 0;
+}
+
+void ClearHeadlessOwnerBit(uint32 guidLow)
+{
+    if (guidLow < kHeadlessOwnerGuidLimit)
+        g_headlessOwnerBits[guidLow >> 6].fetch_and(~(uint64(1) << (guidLow & 63)), std::memory_order_relaxed);
 }
 
 bool HeadlessOwnerBit(uint32 guidLow)
@@ -1000,8 +1023,12 @@ float BotCreatureReachOf(Map const* map, Creature const* creature, Player const*
         if (combatReach > 0.0f && map->GetId() < 2)
         {
             float const capped = std::max(combatReach, static_cast<float>(SIZE_OF_GRID_CELL));
-            if (capped < reach && !ViewerNear(g_combatReach[map->GetId()], creature))
+            CombatReachState& st = g_combatReach[map->GetId()];
+            if (capped < reach && !ViewerNear(st, creature))
             {
+                // CheckCombatReach walks its threat list too (map thread, this pass).
+                st.cappedCreatures.push_back(const_cast<Creature*>(creature));
+                ++st.cappedCreaturePasses;
                 kind = BCR_COMBAT_CAPPED;
                 return capped;
             }
