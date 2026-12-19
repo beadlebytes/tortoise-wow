@@ -69,6 +69,8 @@
 #include "ScriptObjects.h"
 #endif
 
+void NoteContinentEvade(uint32 mapId, bool leash); // K-8 diag, Map.cpp
+
 
 TrainerSpell const* TrainerSpellData::Find(uint32 spell_id) const
 {
@@ -964,7 +966,10 @@ void Creature::Update(uint32 update_diff, uint32 diff)
                 {
                     // Reset after 24 secs
                     if (leash || (m_TargetNotReachableTimer > 24000))
+                    {
+                        NoteContinentEvade(GetMapId(), true); // K-8 diag
                         AI()->EnterEvadeMode();
+                    }
                     else if (!IsEvadeBecauseTargetNotReachable())
                         AI()->UpdateAI(diff);   // AI not react good at real update delays (while freeze in non-active part of map)
                 }
@@ -3340,6 +3345,8 @@ void Creature::RemoveAurasAtReset()
 
 void Creature::OnLeaveCombat()
 {
+    if (IsAlive() && !GetCharmerOrOwnerGuid().IsPlayer())
+        NoteContinentEvade(GetMapId(), false); // K-8 diag
     UpdateCombatState(false);
     UpdateCombatWithZoneState(false);
 
