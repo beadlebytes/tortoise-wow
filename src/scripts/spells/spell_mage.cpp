@@ -62,7 +62,14 @@ enum MageSpellVisuals
 };
 
 static uint32 const MAGE_FLASH_FREEZE_IMMUNE_MASK = (1 << (MECHANIC_ROOT - 1)) | (1 << (MECHANIC_FREEZE - 1));
-static std::map<ObjectGuid, std::map<ObjectGuid, uint32>> s_igniteContributions;
+// Keyed by the victim's map and instance as well as its guid: a static dungeon spawn has the same guid in every copy
+// of the instance, so a guid-only key mixed the contributions (and the threat split) of mages in different copies.
+typedef std::pair<uint64, ObjectGuid> IgniteKey;
+static IgniteKey MakeIgniteKey(Unit const* victim)
+{
+    return IgniteKey((uint64(victim->GetMapId()) << 32) | victim->GetInstanceId(), victim->GetObjectGuid());
+}
+static std::map<IgniteKey, std::map<ObjectGuid, uint32>> s_igniteContributions;
 static std::mutex s_igniteContributionsMutex;
 
 struct ResonanceCascadeProcData
@@ -210,7 +217,6 @@ struct spell_mage_ignite : public AuraScript
         if (basepoints <= 0)
             return SPELL_AURA_PROC_FAILED;
 
-        ObjectGuid const victimGuid = victim->GetObjectGuid();
         ObjectGuid const ownerGuid = owner->GetObjectGuid();
 
         if (Aura* igniteAura = victim->GetAura(SPELL_MAGE_IGNITE, EFFECT_INDEX_0))
@@ -224,7 +230,7 @@ struct spell_mage_ignite : public AuraScript
                 tickDamage += basepoints;
                 {
                     std::lock_guard<std::mutex> guard(s_igniteContributionsMutex);
-                    auto& contributions = s_igniteContributions[victimGuid];
+                    auto& contributions = s_igniteContributions[MakeIgniteKey(victim)];
                     if (contributions.empty())
                         contributions[igniteAura->GetCasterGuid()] = uint32(std::max(igniteModifier->m_amount, 0));
                     contributions[ownerGuid] += uint32(basepoints);
@@ -242,8 +248,9 @@ struct spell_mage_ignite : public AuraScript
 
         {
             std::lock_guard<std::mutex> guard(s_igniteContributionsMutex);
-            s_igniteContributions[victimGuid].clear();
-            s_igniteContributions[victimGuid][ownerGuid] = uint32(basepoints);
+            auto& contributions = s_igniteContributions[MakeIgniteKey(victim)];
+            contributions.clear();
+            contributions[ownerGuid] = uint32(basepoints);
         }
 
         owner->CastCustomSpell(victim, SPELL_MAGE_IGNITE, &basepoints, nullptr, nullptr, true, nullptr, aura);
@@ -266,7 +273,7 @@ struct spell_mage_ignite : public AuraScript
         std::map<ObjectGuid, uint32> contributions;
         {
             std::lock_guard<std::mutex> guard(s_igniteContributionsMutex);
-            auto contributionsItr = s_igniteContributions.find(target->GetObjectGuid());
+            auto contributionsItr = s_igniteContributions.find(MakeIgniteKey(target));
             if (contributionsItr != s_igniteContributions.end())
                 contributions = contributionsItr->second;
         }
@@ -317,7 +324,7 @@ struct spell_mage_ignite : public AuraScript
         if (aura->GetId() == SPELL_MAGE_IGNITE && aura->GetAuraDuration() == 0)
         {
             std::lock_guard<std::mutex> guard(s_igniteContributionsMutex);
-            s_igniteContributions.erase(aura->GetTarget()->GetObjectGuid());
+            s_igniteContributions.erase(MakeIgniteKey(aura->GetTarget()));
         }
     }
 };
