@@ -107,8 +107,9 @@ class CreatureGroupsManager
         // Keep the guid index in step when a registered (DB) group's members change after load (GM commands).
         void OnMemberAdded(CreatureGroup* group, ObjectGuid guid);
         void OnMemberRemoved(CreatureGroup* group, ObjectGuid guid);
-    protected:
+        // A DB group that m_groups (and the guid index) points at: never deleted, only emptied.
         bool IsRegistered(CreatureGroup const* group) const;
+    protected:
         void RebuildGuidIndex();
         std::map<ObjectGuid, CreatureGroup*> m_groups;
         // Leader and member guid -> the first group (in m_groups order) that has it: the answer the old scan over

@@ -3984,7 +3984,9 @@ void Creature::LeaveCreatureGroup()
         if (pGroup->GetOriginalLeaderGuid() == GetObjectGuid())
         {
             pGroup->DisbandGroup(this);
-            if (!pGroup->IsMapCopy()) // a map's copy is deleted by its map
+            // A map's copy is deleted by its map; a DB group stays (empty) because m_groups and the guid
+            // index still point at it. Only a runtime group is deleted here.
+            if (!pGroup->IsMapCopy() && !sCreatureGroupsManager.IsRegistered(pGroup))
                 delete pGroup;
         }
         else
