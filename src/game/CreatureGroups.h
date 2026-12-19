@@ -52,6 +52,14 @@ class CreatureGroup
         CreatureGroup(ObjectGuid leader) : m_leaderGuid(leader), m_originalLeaderGuid(leader), m_options(0), m_assistGuard(false), m_respawnGuard(false), m_lastReachedWaypoint(0)
         {
         }
+        // A map's own copy of a DB group (Map::GetCreatureGroupCopy): the members are copied, not shared, and the
+        // run state (leader, waypoint, guards) starts fresh, so dungeon copies no longer share one group object.
+        CreatureGroup(CreatureGroup const& tmpl, bool mapCopy);
+        CreatureGroup(CreatureGroup const&) = delete;
+        CreatureGroup& operator=(CreatureGroup const&) = delete;
+        ~CreatureGroup();
+        // Owned by its map, which deletes it: Creature::LeaveCreatureGroup must not.
+        bool IsMapCopy() const { return m_mapCopy; }
         CreatureGroupMember* AddMember(ObjectGuid guid, float followDist, float followAngle, uint32 memberFlags = (OPTION_FORMATION_MOVE|OPTION_AGGRO_TOGETHER));
         void RemoveMember(ObjectGuid guid);
         void RemoveTemporaryLeader(Creature* pLeader);
@@ -85,6 +93,7 @@ class CreatureGroup
         bool m_respawnGuard;
         uint32 m_lastReachedWaypoint;
         std::map<ObjectGuid, CreatureGroupMember*> m_members;
+        bool m_mapCopy = false;
 };
 
 class CreatureGroupsManager

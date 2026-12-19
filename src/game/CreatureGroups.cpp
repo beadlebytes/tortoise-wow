@@ -23,6 +23,20 @@
 
 CreatureGroupsManager sCreatureGroupsManager;
 
+CreatureGroup::CreatureGroup(CreatureGroup const& tmpl, bool mapCopy) :
+    m_leaderGuid(tmpl.m_originalLeaderGuid), m_originalLeaderGuid(tmpl.m_originalLeaderGuid), m_options(tmpl.m_options),
+    m_assistGuard(false), m_respawnGuard(false), m_lastReachedWaypoint(0), m_mapCopy(mapCopy)
+{
+    for (auto const& itr : tmpl.m_members)
+        m_members[itr.first] = new CreatureGroupMember(*itr.second);
+}
+
+CreatureGroup::~CreatureGroup()
+{
+    for (auto const& itr : m_members)
+        delete itr.second;
+}
+
 CreatureGroupMember* CreatureGroup::AddMember(ObjectGuid guid, float followDist, float followAngle, uint32 memberFlags)
 {
     if (guid == m_leaderGuid)
@@ -376,4 +390,23 @@ void CreatureGroupsManager::LoadCreatureGroup(Creature* creature, CreatureGroup*
             break;
         }
     }
+
+    // A static spawn has the same guid in every copy of an instance, so the DB group above is one object for all
+    // of them; each instanced map uses its own copy of it instead (continents keep the shared one, as before).
+    if (group && creature->GetMap() && creature->GetMap()->Instanceable())
+        group = creature->GetMap()->GetCreatureGroupCopy(*group);
+}
+
+CreatureGroup* Map::GetCreatureGroupCopy(CreatureGroup const& tmpl)
+{
+    std::lock_guard<std::mutex> guard(m_creatureGroupCopiesLock);
+    CreatureGroup*& copy = m_creatureGroupCopies[tmpl.GetOriginalLeaderGuid()];
+    if (!copy)
+    {
+        if (m_creatureGroupCopies.size() == 1)
+            sLog.outBasic("CREATURE GROUPS: map %u instance %u uses its own group copies (first: leader %s, %u members)",
+                GetId(), GetInstanceId(), tmpl.GetOriginalLeaderGuid().GetString().c_str(), uint32(tmpl.GetMembers().size()));
+        copy = new CreatureGroup(tmpl, true);
+    }
+    return copy;
 }

@@ -87,6 +87,10 @@ Map::~Map()
 #endif
     UnloadAll(true);
 
+    for (auto const& itr : m_creatureGroupCopies)
+        delete itr.second;
+    m_creatureGroupCopies.clear();
+
     if (!m_scriptSchedule.empty())
         sScriptMgr.DecreaseScheduledScriptCount(m_scriptSchedule.size());
 

@@ -3984,7 +3984,8 @@ void Creature::LeaveCreatureGroup()
         if (pGroup->GetOriginalLeaderGuid() == GetObjectGuid())
         {
             pGroup->DisbandGroup(this);
-            delete pGroup;
+            if (!pGroup->IsMapCopy()) // a map's copy is deleted by its map
+                delete pGroup;
         }
         else
         {

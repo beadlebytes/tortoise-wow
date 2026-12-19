@@ -445,6 +445,8 @@ class Map : public GridRefManager<NGridType>
         bool IsNonRaidDungeon() const { return i_mapEntry && i_mapEntry->IsNonRaidDungeon(); }
         bool IsDungeon() const { return i_mapEntry && i_mapEntry->IsDungeon(); }
         bool IsRaid() const { return i_mapEntry && i_mapEntry->IsRaid(); }
+        // This instanced map's own copy of a DB creature group, made on first use (CreatureGroups.cpp).
+        CreatureGroup* GetCreatureGroupCopy(CreatureGroup const& tmpl);
         bool IsBattleGround() const { return i_mapEntry && i_mapEntry->IsBattleGround(); }
         bool IsContinent() const { return i_mapEntry && i_mapEntry->IsContinent(); }
 
@@ -792,6 +794,10 @@ class Map : public GridRefManager<NGridType>
         std::map<uint32, ScriptedEvent> m_mScriptedEvents;
         void UpdateScriptedEvents();
         uint32 m_uiScriptedEventsTimer;
+
+        // Per-map copies of DB creature groups, by original leader guid; deleted in ~Map.
+        std::map<ObjectGuid, CreatureGroup*> m_creatureGroupCopies;
+        std::mutex m_creatureGroupCopiesLock;
 
         // Functions to handle all db script commands.
         bool ScriptCommand_Talk(const ScriptInfo& script, WorldObject* source, WorldObject* target);
