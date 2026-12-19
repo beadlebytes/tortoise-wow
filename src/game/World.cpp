@@ -98,6 +98,7 @@
 #include "ChannelBroadcaster.h"
 #include <ace/OS_NS_dirent.h>
 #include "PerformanceMonitor.h"
+#include "RaceProbe.h"
 
 #include <filesystem>
 #ifdef ENABLE_ELUNA
@@ -897,6 +898,14 @@ void World::LoadConfigSettings(bool reload)
     {
         script->OnBeforeConfigLoad(reload);
     });
+
+    // RaceProbe (src/shared/RaceProbe.h, diag only): off unless Diag.RaceProbe = 1; a reload turns it on or off.
+    RaceProbe::SpinUsValue().store(uint32(std::max(0, sConfig.GetIntDefault("Diag.RaceProbe.SpinUs", 0))));
+    RaceProbe::IntervalSecValue().store(uint32(std::max(1, sConfig.GetIntDefault("Diag.RaceProbe.IntervalSec", 30))));
+    RaceProbe::EnabledFlag().store(sConfig.GetBoolDefault("Diag.RaceProbe", false));
+    if (RaceProbe::Enabled())
+        sLog.outString("RaceProbe: on, spin %u us, a RACEPROBE window every %u s in perf.log",
+            RaceProbe::SpinUsValue().load(), RaceProbe::IntervalSecValue().load());
 
     if (reload)
     {
@@ -2575,6 +2584,7 @@ void World::ApiServerDeleter::operator()(HttpApi::ApiServer* p)
 void World::ProcessAsyncPackets()
 {
     thread_name("AsyncPackets");
+    RaceProbe::SetRole(RaceProbe::RoleAsync);
     while (!sWorld.IsStopped())
     {
         do
@@ -2641,9 +2651,27 @@ namespace
     WorldProfile g_worldProfile;   // world thread only
 }
 
+namespace
+{
+    // RaceProbe: one RACEPROBE line per entered site, every Diag.RaceProbe.IntervalSec, on the world thread.
+    void RaceProbeTick()
+    {
+        RaceProbe::SetRole(RaceProbe::RoleWorld);
+        if (!RaceProbe::Enabled())
+            return;
+        static auto windowStart = std::chrono::steady_clock::now();   // world thread only
+        auto const now = std::chrono::steady_clock::now();
+        if (now - windowStart < std::chrono::seconds(RaceProbe::IntervalSecValue().load(std::memory_order_relaxed)))
+            return;
+        windowStart = now;
+        RaceProbe::Report([](std::string const& line) { sLog.out(LOG_PERFORMANCE, "%s", line.c_str()); });
+    }
+}
+
 void World::Update(uint32 diff)
 {
     XScopeStatTimer ScopeStatTimer(sPerfMonitor.WorldTick);
+    RaceProbeTick();
 
     bool const diagProf = CoreProfileIntervalMs() != 0;
     auto const diagProfStart = std::chrono::steady_clock::now();
