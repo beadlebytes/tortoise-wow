@@ -2,6 +2,7 @@
 #define _CHARACTER_DATABASE_CACHE_H
 
 #include "Common.h"
+#include <mutex>
 
 // pet_spell_cooldown
 struct PetSpellCoodown
@@ -83,9 +84,14 @@ class CharacterDatabaseCache
         uint32 GetNextAvailablePetNumber(uint32 minimumValue) const;
 
     protected:
-        // @TODO: Lock these structures for thread safety, and process stable opcodes per map
+        // Every method locks m_lock (recursive: LoadAll calls the others): pets are summoned, saved and
+        // stabled on the map threads, which update in parallel. GetCharPetsMap() hands out the map unlocked:
+        // its callers hold GetLock() while they read it.
         CharPetMap      m_petsByCharacter;
         PetGuidToPetMap m_petsByGuid;
+        mutable std::recursive_mutex m_lock;
+    public:
+        std::recursive_mutex& GetLock() const { return m_lock; }
 
 };
 

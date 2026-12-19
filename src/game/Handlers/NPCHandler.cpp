@@ -625,6 +625,7 @@ void WorldSession::SendStablePet(ObjectGuid guid)
         data << uint8(STABLE_PET_LIST_SLOT_CURRENT);
         ++num;
     }
+    std::unique_lock<std::recursive_mutex> petsLock(sCharacterDatabaseCache.GetLock()); // map threads change it
     CharPetMap const& pets = sCharacterDatabaseCache.GetCharPetsMap();
     CharPetMap::const_iterator myPets = pets.find(GetPlayer()->GetGUIDLow());
     if (myPets != pets.end())
@@ -643,6 +644,7 @@ void WorldSession::SendStablePet(ObjectGuid guid)
             }
         }
     }
+    petsLock.unlock();
 
     data.put<uint8>(wpos, num);                             // set real data to placeholder
     SendPacket(&data);
@@ -715,12 +717,15 @@ void WorldSession::HandleStablePet(WorldPacket & recv_data)
 
     // Find free slot for pet
     bool usedSlots[PET_SAVE_LAST_STABLE_SLOT - PET_SAVE_FIRST_STABLE_SLOT + 1] = {false};
-    CharPetMap const& pets = sCharacterDatabaseCache.GetCharPetsMap();
-    CharPetMap::const_iterator myPets = pets.find(GetPlayer()->GetGUIDLow());
-    if (myPets != pets.end())
-        for (const auto it : myPets->second)
-            if (it->slot >= PET_SAVE_FIRST_STABLE_SLOT && it->slot <= PET_SAVE_LAST_STABLE_SLOT)
-                usedSlots[it->slot - PET_SAVE_FIRST_STABLE_SLOT] = true;
+    {
+        std::lock_guard<std::recursive_mutex> petsLock(sCharacterDatabaseCache.GetLock()); // map threads change it
+        CharPetMap const& pets = sCharacterDatabaseCache.GetCharPetsMap();
+        CharPetMap::const_iterator myPets = pets.find(GetPlayer()->GetGUIDLow());
+        if (myPets != pets.end())
+            for (const auto it : myPets->second)
+                if (it->slot >= PET_SAVE_FIRST_STABLE_SLOT && it->slot <= PET_SAVE_LAST_STABLE_SLOT)
+                    usedSlots[it->slot - PET_SAVE_FIRST_STABLE_SLOT] = true;
+    }
 
     for (free_slot = PET_SAVE_FIRST_STABLE_SLOT; free_slot <= PET_SAVE_LAST_STABLE_SLOT && usedSlots[free_slot - PET_SAVE_FIRST_STABLE_SLOT]; ++free_slot);
 

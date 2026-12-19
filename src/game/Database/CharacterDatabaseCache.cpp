@@ -15,6 +15,7 @@ CharacterDatabaseCache::CharacterDatabaseCache()
 
 void CharacterDatabaseCache::LoadAll(uint32 singlePetId)
 {
+    std::lock_guard<std::recursive_mutex> guard(m_lock);
     if (singlePetId)
         DeleteCharacterPetById(singlePetId);
 
@@ -26,6 +27,7 @@ void CharacterDatabaseCache::LoadAll(uint32 singlePetId)
 
 void CharacterDatabaseCache::LoadCharacterPet(uint32 singlePetId)
 {
+    std::lock_guard<std::recursive_mutex> guard(m_lock);
     std::unique_ptr<QueryResult> result;
     if (singlePetId)
     {
@@ -87,6 +89,7 @@ void CharacterDatabaseCache::LoadCharacterPet(uint32 singlePetId)
 
 void CharacterDatabaseCache::LoadPetSpell(uint32 singlePetId)
 {
+    std::lock_guard<std::recursive_mutex> guard(m_lock);
     std::unique_ptr<QueryResult> result;
     if (singlePetId)
     {
@@ -136,6 +139,7 @@ void CharacterDatabaseCache::LoadPetSpell(uint32 singlePetId)
 
 void CharacterDatabaseCache::LoadPetSpellCooldown(uint32 singlePetId)
 {
+    std::lock_guard<std::recursive_mutex> guard(m_lock);
     std::unique_ptr<QueryResult> result;
     if (singlePetId)
     {
@@ -186,6 +190,7 @@ void CharacterDatabaseCache::LoadPetSpellCooldown(uint32 singlePetId)
 
 void CharacterDatabaseCache::LoadPetAura(uint32 singlePetId)
 {
+    std::lock_guard<std::recursive_mutex> guard(m_lock);
     std::unique_ptr<QueryResult> result;
     if (singlePetId)
     {
@@ -256,6 +261,7 @@ void CharacterDatabaseCache::LoadPetAura(uint32 singlePetId)
 
 CharacterPetCache* CharacterDatabaseCache::GetCharacterPetById(uint32 id)
 {
+    std::lock_guard<std::recursive_mutex> guard(m_lock);
     PetGuidToPetMap::iterator petStruct = m_petsByGuid.find(id);
     if (petStruct == m_petsByGuid.end())
         return nullptr;
@@ -264,6 +270,7 @@ CharacterPetCache* CharacterDatabaseCache::GetCharacterPetById(uint32 id)
 
 CharacterPetCache* CharacterDatabaseCache::GetCharacterPetCacheByOwnerAndId(uint64 owner, uint32 id)
 {
+    std::lock_guard<std::recursive_mutex> guard(m_lock);
     // FROM character_pet WHERE owner = '%u' AND id = '%u'
     CharPetMap::iterator ownerPets = m_petsByCharacter.find(owner);
     if (ownerPets == m_petsByCharacter.end())
@@ -278,6 +285,7 @@ CharacterPetCache* CharacterDatabaseCache::GetCharacterPetCacheByOwnerAndId(uint
 
 CharacterPetCache* CharacterDatabaseCache::GetCharacterCurrentPet(uint64 owner)
 {
+    std::lock_guard<std::recursive_mutex> guard(m_lock);
     // FROM character_pet WHERE owner = '%u' AND slot = 'PET_SAVE_AS_CURRENT'
     CharPetMap::iterator ownerPets = m_petsByCharacter.find(owner);
     if (ownerPets == m_petsByCharacter.end())
@@ -292,6 +300,7 @@ CharacterPetCache* CharacterDatabaseCache::GetCharacterCurrentPet(uint64 owner)
 
 CharacterPetCache* CharacterDatabaseCache::GetCharacterPetByOwnerAndEntry(uint64 owner, uint32 entry)
 {
+    std::lock_guard<std::recursive_mutex> guard(m_lock);
     // FROM character_pet WHERE owner = '%u' AND entry = '%u' AND (slot = 'PET_SAVE_AS_CURRENT' OR slot > 'PET_SAVE_LAST_STABLE_SLOT')
     CharPetMap::iterator ownerPets = m_petsByCharacter.find(owner);
     if (ownerPets == m_petsByCharacter.end())
@@ -306,6 +315,7 @@ CharacterPetCache* CharacterDatabaseCache::GetCharacterPetByOwnerAndEntry(uint64
 
 CharacterPetCache* CharacterDatabaseCache::GetCharacterPetByOwner(uint64 owner)
 {
+    std::lock_guard<std::recursive_mutex> guard(m_lock);
     // FROM character_pet WHERE owner = '%u' AND (slot = 'PET_SAVE_AS_CURRENT' OR slot > 'PET_SAVE_LAST_STABLE_SLOT')
     CharPetMap::iterator ownerPets = m_petsByCharacter.find(owner);
     if (ownerPets == m_petsByCharacter.end())
@@ -320,6 +330,7 @@ CharacterPetCache* CharacterDatabaseCache::GetCharacterPetByOwner(uint64 owner)
 
 void CharacterDatabaseCache::CharacterPetSetOthersNotInSlot(CharacterPetCache* pCache)
 {
+    std::lock_guard<std::recursive_mutex> guard(m_lock);
     CharPetMap::iterator ownerPets = m_petsByCharacter.find(pCache->owner);
     if (ownerPets == m_petsByCharacter.end())
         return;
@@ -331,12 +342,14 @@ void CharacterDatabaseCache::CharacterPetSetOthersNotInSlot(CharacterPetCache* p
 
 void CharacterDatabaseCache::InsertCharacterPet(CharacterPetCache* cache)
 {
+    std::lock_guard<std::recursive_mutex> guard(m_lock);
     m_petsByCharacter[cache->owner].push_back(cache);
     m_petsByGuid[cache->id] = cache;
 }
 
 void CharacterDatabaseCache::DeleteCharacterPetById(uint32 id)
 {
+    std::lock_guard<std::recursive_mutex> guard(m_lock);
     PetGuidToPetMap::iterator petStruct = m_petsByGuid.find(id);
     if (petStruct == m_petsByGuid.end())
         return;
@@ -353,6 +366,7 @@ void CharacterDatabaseCache::DeleteCharacterPetById(uint32 id)
 
 uint32 CharacterDatabaseCache::GetNextAvailablePetNumber(uint32 minimumValue) const
 {
+    std::lock_guard<std::recursive_mutex> guard(m_lock);
     // Returns an iterator pointing to $minimumValue if exists, or greater than $minimumValue
     PetGuidToPetMap::const_iterator it = m_petsByGuid.lower_bound(minimumValue);
     while (it != m_petsByGuid.end() && it->first == minimumValue)

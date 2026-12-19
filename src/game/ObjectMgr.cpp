@@ -6205,14 +6205,22 @@ void ObjectMgr::LoadPetNumber()
 
 uint32 ObjectMgr::GeneratePetNumber()
 {
+    // Pets are made on the map threads, which update in parallel: one caller at a time reads and bumps the
+    // counter (the lookup locks the pet cache inside; that lock never takes this one).
+    static std::mutex s_petNumberLock;
+    std::lock_guard<std::mutex> guard(s_petNumberLock);
     m_NextPetNumber = sCharacterDatabaseCache.GetNextAvailablePetNumber(m_NextPetNumber);
     return m_NextPetNumber++;
 }
 
 std::string ObjectMgr::GeneratePetName(uint32 entry)
 {
-    std::vector<std::string> & list0 = m_PetHalfNameMap0[entry];
-    std::vector<std::string> & list1 = m_PetHalfNameMap1[entry];
+    // find, not operator[]: the name maps are built at load and only read here, from several map threads.
+    static std::vector<std::string> const s_noNames;
+    auto const it0 = m_PetHalfNameMap0.find(entry);
+    auto const it1 = m_PetHalfNameMap1.find(entry);
+    std::vector<std::string> const& list0 = it0 != m_PetHalfNameMap0.end() ? it0->second : s_noNames;
+    std::vector<std::string> const& list1 = it1 != m_PetHalfNameMap1.end() ? it1->second : s_noNames;
 
     if (list0.empty() || list1.empty())
     {
