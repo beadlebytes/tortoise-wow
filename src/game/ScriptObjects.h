@@ -153,8 +153,14 @@ enum PlayerHook
     PLAYERHOOK_IS_MANAGED_BOT,
     PLAYERHOOK_GET_BOT_ROLES,
     PLAYERHOOK_ON_ADDON_MESSAGE,
+    PLAYERHOOK_ON_TELEPORT_REQUEST,
+    PLAYERHOOK_ON_TAXI_REQUEST,
     PLAYERHOOK_END
 };
+
+// A module may refuse a teleport or a taxi flight before it starts (OnTeleportRequest, OnTaxiRequest below); a module
+// built against an older core tests this macro.
+#define TORTOISE_HOOK_TELEPORT_REQUEST 1
 
 class PlayerScript : public ScriptObject
 {
@@ -211,6 +217,13 @@ class PlayerScript : public ScriptObject
         // A module may take an addon message as a command of its own. Return true
         // when the text was consumed; the core then does not relay it.
         virtual bool OnAddonMessage(Player* /*from*/, std::string const& /*msg*/) { return false; }
+
+        // Asked before a teleport starts (Player::TeleportTo, near ones included, after its validity and battleground
+        // checks) and before a taxi flight starts (Player::ActivateTaxiPathTo). Return false to refuse it: the call
+        // then returns false with nothing changed. A bot module uses it to move a bot's teleport out of a parallel
+        // bot phase into the bot's next serial turn.
+        virtual bool OnTeleportRequest(Player* /*player*/, uint32 /*mapId*/, float /*x*/, float /*y*/, float /*z*/) { return true; }
+        virtual bool OnTaxiRequest(Player* /*player*/) { return true; }
 };
 
 class CreatureScript : public ScriptObject, public UpdatableScript<Creature>

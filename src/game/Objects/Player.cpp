@@ -2622,6 +2622,16 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
     if (!InBattleGround() && mEntry->IsBattleGround())
         return false;
 
+    // A script may refuse the teleport before anything changes (ScriptObjects.h OnTeleportRequest).
+    bool teleportAllowed = true;
+    ScriptRegistry<PlayerScript>::ForEachEnabledHook(PLAYERHOOK_ON_TELEPORT_REQUEST, [&](PlayerScript* script)
+    {
+        if (teleportAllowed && !script->OnTeleportRequest(this, mapid, x, y, z))
+            teleportAllowed = false;
+    });
+    if (!teleportAllowed)
+        return false;
+
     ScriptRegistry<PlayerScript>::ForEachEnabledHook(PLAYERHOOK_ON_BEFORE_TELEPORT, [&](PlayerScript* script)
     {
         script->OnBeforeTeleport(this, mapid, x, y, z, orientation);
@@ -19802,6 +19812,16 @@ void Player::SetRestBonus(float rest_bonus_new)
 bool Player::ActivateTaxiPathTo(std::vector<uint32> const& nodes, Creature* npc /*= nullptr*/, uint32 spellid /*= 0*/, bool nocheck)
 {
     if (nodes.size() < 2)
+        return false;
+
+    // A script may refuse the flight before anything changes (ScriptObjects.h OnTaxiRequest).
+    bool taxiAllowed = true;
+    ScriptRegistry<PlayerScript>::ForEachEnabledHook(PLAYERHOOK_ON_TAXI_REQUEST, [&](PlayerScript* script)
+    {
+        if (taxiAllowed && !script->OnTaxiRequest(this))
+            taxiAllowed = false;
+    });
+    if (!taxiAllowed)
         return false;
 
     // not let cheating with start flight in time of logout process || if casting not finished || while in combat || if not use Spell's with EffectSendTaxi
