@@ -982,9 +982,15 @@ Player const* HeadlessOwnerOf(Map const* map, Creature const* creature)
     if (!owner || !owner->IsInWorld() || owner->FindMap() != map)
         return nullptr;
     WorldSession const* session = owner->GetSession();
-    if (!session || !session->IsHeadless())
-        return nullptr;
     uint32 const guidLow = guid.GetCounter();
+    if (!session || !session->IsHeadless())
+    {
+        // A real player now (a fresh login after the bot logged out; reclaim clears it sooner): its creatures force
+        // their far cells again.
+        if (HeadlessOwnerBit(guidLow))
+            ClearHeadlessOwnerBit(guidLow);
+        return nullptr;
+    }
     if (guidLow < kHeadlessOwnerGuidLimit && !HeadlessOwnerBit(guidLow))
         g_headlessOwnerBits[guidLow >> 6].fetch_or(uint64(1) << (guidLow & 63), std::memory_order_relaxed);
     return owner;
