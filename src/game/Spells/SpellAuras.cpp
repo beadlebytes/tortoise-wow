@@ -56,6 +56,31 @@
 #include "LoveIsInTheAir.h"
 #include "ScriptObjects.h"
 #include "SpellClassMask.h"
+#include <atomic>
+
+namespace
+{
+// ObjectAccessor::GetUnit finds a player on any map (FindPlayer); a creature it only looks up on the target's own map.
+// An aura's caster (or its caster's target) that is a player on another map is treated as absent, as for a caster
+// who logged out: a bot released to a continent graveyard no longer has its DoTs in the dungeon copy write to it
+// from that copy's map thread while the continent's thread runs it too. Each time the check fires it is counted
+// and logged (every time up to 1000, then at powers of two).
+Unit* OnTargetsMapOrNull(Unit const* target, Unit* found, char const* what)
+{
+    if (!found || found->GetTypeId() != TYPEID_PLAYER || found == target)
+        return found;
+    Map const* map = target->FindMap();
+    if (!map || found->FindMap() == map)
+        return found;
+    static std::atomic<uint64> s_offMap{0};
+    uint64 const n = ++s_offMap;
+    if (n <= 1000 || (n & (n - 1)) == 0)
+        sLog.outBasic("%s: %s on map %u/%u, %s on map %u/%u (%llu in all)", what,
+            target->GetGuidStr().c_str(), target->GetMapId(), target->GetInstanceId(),
+            found->GetGuidStr().c_str(), found->GetMapId(), found->GetInstanceId(), (unsigned long long)n);
+    return nullptr;
+}
+}
 
 using namespace Spells;
 
@@ -527,7 +552,8 @@ SingleEnemyTargetAura::~SingleEnemyTargetAura()
 
 Unit* SingleEnemyTargetAura::GetTriggerTarget() const
 {
-    return ObjectAccessor::GetUnit(*(m_spellAuraHolder->GetTarget()), m_castersTargetGuid);
+    Unit const* target = m_spellAuraHolder->GetTarget();
+    return OnTargetsMapOrNull(target, ObjectAccessor::GetUnit(*target, m_castersTargetGuid), "aura trigger target off-map");
 }
 
 Aura* CreateAura(SpellEntry const* spellproto, SpellEffectIndex eff, int32 *currentBasePoints, SpellAuraHolder* holder, Unit* target, Unit* caster, Item* castItem)
@@ -7110,7 +7136,8 @@ Unit* SpellAuraHolder::GetCaster() const
     if (GetCasterGuid() == m_target->GetObjectGuid())
         return m_target;
 
-    return ObjectAccessor::GetUnit(*m_target, GetCasterGuid());// player will search at any maps
+    // SpellAuras.cpp:7109 before this change: a player caster was found on any map.
+    return OnTargetsMapOrNull(m_target, ObjectAccessor::GetUnit(*m_target, GetCasterGuid()), "aura caster off-map");
 }
 
 WorldObject* SpellAuraHolder::GetRealCaster() const
@@ -7119,7 +7146,7 @@ WorldObject* SpellAuraHolder::GetRealCaster() const
         return GetCaster();
 
     if (GetRealCasterGuid().IsUnit())
-        return ObjectAccessor::GetUnit(*m_target, GetRealCasterGuid());
+        return OnTargetsMapOrNull(m_target, ObjectAccessor::GetUnit(*m_target, GetRealCasterGuid()), "aura caster off-map");
 
     if (m_target->FindMap())
         return m_target->FindMap()->GetWorldObject(GetRealCasterGuid());
