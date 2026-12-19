@@ -319,7 +319,8 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petentry, uint32 petnumber, bool c
     // PET_SAVE_NOT_IN_SLOT(100) = not stable slot (summoning))
     if (m_pTmpCache->slot != 0)
     {
-        CharacterDatabase.BeginTransaction();
+        // Owner's serial order (transaction audit 2026-12-19): runs FIFO with this character's saves on one DB worker.
+        CharacterDatabase.BeginTransaction(ownerid);
 
         static SqlStatementID id_1;
         static SqlStatementID id_2;

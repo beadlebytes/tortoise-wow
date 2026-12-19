@@ -455,7 +455,8 @@ void WorldSession::HandlePetRename(WorldPacket& recv_data)
 
     pet->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_PET_RENAME);
 
-    CharacterDatabase.BeginTransaction();
+    // Owner's serial order (transaction audit 2026-12-19): runs FIFO with this character's saves on one DB worker.
+    CharacterDatabase.BeginTransaction(_player->GetGUIDLow());
     CharacterDatabase.escape_string(name);
     CharacterDatabase.PExecute("UPDATE character_pet SET name = '%s', renamed = '1' WHERE owner = '%u' AND id = '%u'", name.c_str(), _player->GetGUIDLow(), pet->GetCharmInfo()->GetPetNumber());
     CharacterDatabase.CommitTransaction();

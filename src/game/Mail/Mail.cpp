@@ -400,7 +400,8 @@ void Mail::prepareTemplateItems(Player* receiver)
     // can be empty
     mailLoot.FillLoot(mailTemplateId, LootTemplates_Mail, receiver, true, true);
 
-    CharacterDatabase.BeginTransaction();
+    // Owner's serial order (transaction audit 2026-12-19): runs FIFO with this character's saves on one DB worker.
+    CharacterDatabase.BeginTransaction(receiver->GetGUIDLow());
     CharacterDatabase.PExecute("UPDATE mail SET has_items = 1 WHERE id = %u", messageID);
 
     uint32 max_slot = mailLoot.GetMaxSlotInLootFor(receiver->GetGUIDLow());

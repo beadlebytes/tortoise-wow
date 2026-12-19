@@ -1069,7 +1069,8 @@ void WorldSession::HandleChangePlayerNameOpcodeCallBack(QueryResult *result, uin
 
     delete result;
 
-    CharacterDatabase.BeginTransaction();
+    // Owner's serial order (transaction audit 2026-12-19): runs FIFO with this character's saves on one DB worker.
+    CharacterDatabase.BeginTransaction(guidLow);
     CharacterDatabase.PExecute("UPDATE characters set name = '%s', at_login = at_login & ~ %u WHERE guid ='%u'", newname.c_str(), uint32(AT_LOGIN_RENAME), guidLow);
     CharacterDatabase.CommitTransaction();
 

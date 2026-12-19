@@ -5623,8 +5623,9 @@ void Player::DeleteFromDB(ObjectGuid playerguid, uint32 accountId, bool updateRe
             // Get guids of character's pets, will deleted in transaction
             QueryResult *resultPets = CharacterDatabase.PQuery("SELECT id FROM character_pet WHERE owner = '%u'", lowguid);
 
-            // NOW we can finally clear other DB data related to character
-            CharacterDatabase.BeginTransaction();
+            // NOW we can finally clear other DB data related to character. Owner's serial order (transaction audit
+            // 2026-12-19): after this character's last save (its logout), never beside it on another DB worker.
+            CharacterDatabase.BeginTransaction(lowguid);
             if (resultPets)
             {
                 do
@@ -25333,7 +25334,8 @@ bool Player::SaveTalentSpec(const std::uint8_t uiPrimaryOrSecondary)
 
     uint32 specIndex = uiPrimaryOrSecondary - 1;
 
-    CharacterDatabase.BeginTransaction();
+    // Owner's serial order (transaction audit 2026-12-19): runs FIFO with this character's saves on one DB worker.
+    CharacterDatabase.BeginTransaction(GetGUIDLow());
     CharacterDatabase.PExecute("DELETE FROM `character_spell_dual_spec` WHERE `guid` = '%u' AND `spec` = '%u'", GetGUIDLow(), uiPrimaryOrSecondary);
 
     auto& savedSpec = m_savedSpecSpells[specIndex];
