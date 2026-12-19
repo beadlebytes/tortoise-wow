@@ -362,17 +362,14 @@ void CharacterDatabaseCache::DeleteCharacterPetById(uint32 id)
         }
     delete petStruct->second;
     m_petsByGuid.erase(petStruct);
+    m_retiredPetIds.insert(id);
 }
 
 uint32 CharacterDatabaseCache::GetNextAvailablePetNumber(uint32 minimumValue) const
 {
     std::lock_guard<std::recursive_mutex> guard(m_lock);
-    // Returns an iterator pointing to $minimumValue if exists, or greater than $minimumValue
-    PetGuidToPetMap::const_iterator it = m_petsByGuid.lower_bound(minimumValue);
-    while (it != m_petsByGuid.end() && it->first == minimumValue)
-    {
+    // The first number at or above minimumValue that no cached pet has and no pet deleted this run had.
+    while (m_petsByGuid.count(minimumValue) || m_retiredPetIds.count(minimumValue))
         ++minimumValue;
-        ++it;
-    }
     return minimumValue;
 }

@@ -89,6 +89,10 @@ class CharacterDatabaseCache
         // its callers hold GetLock() while they read it.
         CharPetMap      m_petsByCharacter;
         PetGuidToPetMap m_petsByGuid;
+        // Pet numbers deleted this run: never handed out again until restart. Pet::DeleteFromDB drops the cache
+        // entry at once but its DELETE runs later (async, or in the caller's transaction), so a number reused
+        // before then hit character_pet.PRIMARY on the new pet's INSERT.
+        std::set<uint32> m_retiredPetIds;
         mutable std::recursive_mutex m_lock;
     public:
         std::recursive_mutex& GetLock() const { return m_lock; }
