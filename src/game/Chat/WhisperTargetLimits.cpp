@@ -58,15 +58,19 @@ WhisperTargetLimits::~WhisperTargetLimits()
 
 void WhisperTargetLimits::save_targets()
 {
-    std::function<void(bool)> callback = [this, sessId = _sess->GetAccountId()](bool result)
+    // The callback runs after the DELETE, when this object (a WorldSession member, saved from its destructor) is gone:
+    // it captures the account id by value and reads nothing of this (it used to read account_id_ through a captured
+    // this, a use-after-free at every logout). The targets it writes are the account's current session's, if any.
+    std::uint32_t const accountId = account_id_;
+    std::function<void(bool)> callback = [accountId](bool /*result*/)
     {
-        auto sess = sWorld.FindSession(sessId);
+        auto sess = sWorld.FindSession(accountId);
 
         if (sess)
         {
             for (const auto& target : sess->GetWhisperTargets().targets_)
             {
-                CharacterDatabase.PExecute("INSERT INTO `whisper_targets` (`account`, `target_guid`, `time`) VALUES (%u, %u, %u)", account_id_, target.first, target.second);
+                CharacterDatabase.PExecute("INSERT INTO `whisper_targets` (`account`, `target_guid`, `time`) VALUES (%u, %u, %u)", accountId, target.first, target.second);
             }
         }
     };
