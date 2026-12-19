@@ -82,7 +82,12 @@ void ChannelBroadcaster::EnableSendingMessages()
 
 void ChannelBroadcaster::DisableSendingMessages()
 {
-	bShouldSentMessages.store(false);
+	{
+		// Under the mutex and signalled, so a worker idling in its empty-queue wait leaves it at once.
+		std::lock_guard<std::mutex> lock(GetWorkerWakeUp().mutex);
+		bShouldSentMessages.store(false);
+	}
+	GetWorkerWakeUp().signal.notify_one();
 	while (bIsWorking.load())
 	{
 		std::this_thread::sleep_for(std::chrono::milliseconds(0));
@@ -101,8 +106,16 @@ static std::mutex& EnqueueLock()
 void ChannelBroadcaster::EnqueueMessage(std::string&& Message, const std::string& ChannelName, ObjectGuid PlayerGuid, uint32 Language, Team ChannelTeam, bool bSkipChecks)
 {
 	ChannelMessage msg{std::move(Message), ChannelName, PlayerGuid, Language, ChannelTeam, bSkipChecks };
-	std::lock_guard<std::mutex> guard(EnqueueLock());
-	MessageQueue.enqueue(std::move(msg));
+	{
+		std::lock_guard<std::mutex> guard(EnqueueLock());
+		MessageQueue.enqueue(std::move(msg));
+	}
+	// Wake the worker if it idles on an empty queue. Taking the wake-up mutex first means the worker is
+	// either before its emptiness test (and sees this message) or already waiting (and gets the signal).
+	{
+		std::lock_guard<std::mutex> lock(GetWorkerWakeUp().mutex);
+	}
+	GetWorkerWakeUp().signal.notify_one();
 }
 
 void ChannelBroadcaster::ThreadProc()
@@ -127,6 +140,17 @@ void ChannelBroadcaster::ThreadProc()
 				Channel* TargetChannel = ChannelManager->GetOrCreateChannel(ChanMsg.ChannelName);
 				TargetChannel->Say(ChanMsg.PlayerGuid, ChanMsg.Message.c_str(), ChanMsg.Language, ChanMsg.bSkipChecks);
 				MessageIterator++;
+			}
+
+			// An empty queue used to spin this loop for the whole map update (a full core). Wait for
+			// EnqueueMessage or DisableSendingMessages to signal instead; the timeout is only a backstop.
+			if (MessageIterator == 0)
+			{
+				std::unique_lock<std::mutex> lock(GetWorkerWakeUp().mutex);
+				GetWorkerWakeUp().signal.wait_for(lock, std::chrono::milliseconds(5), [this]()
+				{
+					return MessageQueue.peek() != nullptr || !bShouldSentMessages.load() || sWorld.IsStopped();
+				});
 			}
 		}
 		bIsWorking.store(false);
