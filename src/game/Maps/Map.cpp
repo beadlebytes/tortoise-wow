@@ -977,6 +977,23 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
     }
 }
 
+// K-3 measure (planner 2026-12-19): how busy each MTCells band slot is, per step, on the two continents. Filled only
+// while Diag.CoreProfile.IntervalSec is set; each continent's entry is touched only by that map's own update thread
+// (the slots write their own vector element, read after the step's wait). The COREPROF window prints and clears it.
+namespace
+{
+uint32 CoreProfileIntervalMs();
+
+struct CellBandBusy
+{
+    uint64 maxUs = 0;   // per step: the busiest slot, summed
+    uint64 sumUs = 0;   // per step: all slots, summed (mean = sumUs / slots)
+    uint64 steps = 0;
+    uint32 slots = 0;   // the last step's slot count (threads + the map's own)
+};
+CellBandBusy g_cellBandBusy[2];
+} // namespace
+
 inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
 {
     resetMarkedCells();
@@ -989,16 +1006,49 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
         MarkCellsAroundObject(*m_activeNonPlayersIter);
 
     const int nthreads = m_cellThreads->size();
+    bool const bandProf = GetId() < 2 && CoreProfileIntervalMs() != 0;
+    std::vector<uint32> busyUs;
     for (int step = 0; step < 2; step++)
     {
+        if (!bandProf)
+        {
+            for (int i = 0; i < nthreads; ++i)
+                m_cellThreads << [this, diff, now, i, nthreads, step](){
+                    UpdateActiveCellsCallback(diff, now, i, nthreads+1, step);
+                };
+            std::future<void> job = m_cellThreads->processWorkload();
+            UpdateActiveCellsCallback(diff, now, nthreads, nthreads+1, step);
+            if (job.valid())
+                job.wait();
+            continue;
+        }
+
+        // K-3: the same work, each slot timed.
+        busyUs.assign(nthreads + 1, 0);
+        uint32* const busy = busyUs.data();
         for (int i = 0; i < nthreads; ++i)
-            m_cellThreads << [this, diff, now, i, nthreads, step](){
+            m_cellThreads << [this, diff, now, i, nthreads, step, busy](){
+                auto const start = std::chrono::steady_clock::now();
                 UpdateActiveCellsCallback(diff, now, i, nthreads+1, step);
+                busy[i] = uint32(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
             };
         std::future<void> job = m_cellThreads->processWorkload();
+        auto const start = std::chrono::steady_clock::now();
         UpdateActiveCellsCallback(diff, now, nthreads, nthreads+1, step);
+        busy[nthreads] = uint32(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
         if (job.valid())
             job.wait();
+
+        CellBandBusy& stats = g_cellBandBusy[GetId()];
+        uint32 maxUs = 0;
+        for (uint32 us : busyUs)
+        {
+            maxUs = std::max(maxUs, us);
+            stats.sumUs += us;
+        }
+        stats.maxUs += maxUs;
+        ++stats.steps;
+        stats.slots = uint32(busyUs.size());
     }
 
     // P8: the pool changes the cell threads queued, now that no band runs.
@@ -1445,6 +1495,16 @@ void Map::Update(uint32 t_diff)
                 prof.us[MapProfile::PLAYERS2] / n, prof.us[MapProfile::CORPSES] / n, prof.us[MapProfile::WAIT] / n,
                 prof.extraPlayerUpdates, prof.us[MapProfile::GRIDS] / n, prof.us[MapProfile::TAIL] / n,
                 double(prof.marked) / prof.updates);
+            // K-3: MTCells band slots, per update (two steps): the busiest slot's ms, the mean slot's ms, and their ratio.
+            CellBandBusy& band = g_cellBandBusy[GetId()];
+            if (band.steps && band.slots)
+            {
+                double const meanUs = double(band.sumUs) / band.slots;
+                sLog.out(LOG_PERFORMANCE, "COREPROF cells map %u: bands max= %.2f ms mean= %.2f ms per update (max/mean %.2f) n= %u slots x 2 steps, %llu steps, safe= %u cells",
+                    GetId(), band.maxUs / n, meanUs / n, meanUs > 0.0 ? double(band.maxUs) / meanUs : 0.0, band.slots,
+                    (unsigned long long)band.steps, sWorld.getConfig(CONFIG_UINT32_MTCELLS_SAFEDISTANCE) / uint32(SIZE_OF_GRID_CELL) + 1);
+            }
+            band = CellBandBusy();
             if (GetId() == 0)
             {
                 uint64 const skipped = g_objupdValuesSkipped.exchange(0, std::memory_order_relaxed);
