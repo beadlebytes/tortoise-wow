@@ -61,13 +61,16 @@ SqlTransaction::~SqlTransaction()
 // D4 (planner's DB track, 2026-12-19): a transaction that hit a deadlock (MySQL 1213, ER_LOCK_DEADLOCK) was rolled back
 // and dropped: 92 saves lost in one night. mangosd.conf Database.DeadlockRetries N (read once; 0 or 1 = one try, as
 // before) runs a transaction up to N times while its failure is 1213, each time from a fresh START TRANSACTION after
-// the ROLLBACK, with 10 ms x attempt between tries (on the DB thread). Only on a database the world allowed at startup
+// the ROLLBACK, with 10 ms x attempt between tries on a DB delay thread (at once on any other). Only on a database the world allowed at startup
 // (AllowDeadlockRetry): the character DB, after it found no table that is not InnoDB, since a rollback cannot undo a
 // MyISAM row (the reverted ccbce5d retry: double honor rows, a 1062 on the re-run). A retried transaction's statements
 // are the strings and parameters built when it was queued: nothing is read again. The last MySQL errno of this thread
 // comes from MySQLConnection (Execute, the transaction commands, prepared statements). Lines: "SQL transaction
 // committed after N tries (deadlock)" and "SQL transaction lost after N tries (deadlock, M statements)".
 thread_local uint32 g_lastMySqlErrno = 0;
+// Set by SqlDelayThread::run. A transaction committed directly (CommitTransactionDirect: Player::SaveToDB(direct),
+// Mail) runs on the world or a map thread: there the retry goes at once, without the wait (wow review).
+thread_local bool g_sqlDelayThread = false;
 
 namespace
 {
@@ -139,7 +142,8 @@ bool SqlTransaction::Execute(SqlConnection *conn)
                 sLog.outErrorDb("SQL transaction lost after %u tries (deadlock, %d statements)", attempt, nItems);
             return false;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10 * attempt));
+        if (g_sqlDelayThread)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10 * attempt));
     }
 }
 

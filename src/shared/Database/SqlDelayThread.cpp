@@ -23,6 +23,9 @@
 #include "Database/SqlOperations.h"
 #include "DatabaseEnv.h"
 
+// SqlOperations.cpp (D4): a deadlock retry waits between tries only on a delay thread.
+extern thread_local bool g_sqlDelayThread;
+
 SqlDelayThread::SqlDelayThread(const char* InName, Database* db, SqlConnection* conn)
     : m_dbEngine(db), m_dbConnection(conn), m_running(true), Name(InName)
 {
@@ -47,6 +50,7 @@ bool SqlDelayThread::HasAsyncQuery()
 
 void SqlDelayThread::run()
 {
+    g_sqlDelayThread = true;
     #ifndef DO_POSTGRESQL
     mysql_thread_init();
     #endif
