@@ -65,6 +65,12 @@ namespace
 // who logged out: a bot released to a continent graveyard no longer has its DoTs in the dungeon copy write to it
 // from that copy's map thread while the continent's thread runs it too. Each time the check fires it is counted
 // and logged (every time up to 1000, then at powers of two).
+// Deliberate behaviour change: a caster who zoned out is now treated like one who logged out (its DoTs may stop
+// ticking, an aura that drops without its caster drops on the zone-out). Caster-side state is undone before the
+// caster leaves the map, while it still resolves: TeleportTo interrupts the channel first (Player.cpp:2656: channelled
+// charm, possess, Mind Vision, Eagle Eye, Far Sight), ExecuteTeleportFar interrupts casts and drops dynamic objects,
+// and Unit::RemoveFromWorld runs Uncharm (Unit.cpp:8893) for non-channelled charms. A single-target entry left in an
+// off-map caster's list is a guid, not a pointer, and is overwritten by its next cast.
 Unit* OnTargetsMapOrNull(Unit const* target, Unit* found, char const* what)
 {
     if (!found || found->GetTypeId() != TYPEID_PLAYER || found == target)
