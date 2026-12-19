@@ -28,6 +28,7 @@
 #include <list>
 #include <map>
 #include <unordered_map>
+#include <mutex>
 #include "Database/DatabaseEnv.h"
 #include "DBCEnums.h"
 #include "DBCStores.h"
@@ -87,12 +88,14 @@ class MapPersistentState
 
         time_t GetCreatureRespawnTime(uint32 loguid) const
         {
+            std::lock_guard<std::mutex> lock(m_stateLock);
             RespawnTimes::const_iterator itr = m_creatureRespawnTimes.find(loguid);
             return itr != m_creatureRespawnTimes.end() ? itr->second : 0;
         }
         void SaveCreatureRespawnTime(uint32 loguid, time_t t);
         time_t GetGORespawnTime(uint32 loguid) const
         {
+            std::lock_guard<std::mutex> lock(m_stateLock);
             RespawnTimes::const_iterator itr = m_goRespawnTimes.find(loguid);
             return itr != m_goRespawnTimes.end() ? itr->second : 0;
         }
@@ -106,7 +109,13 @@ class MapPersistentState
         bool IsSpawnedPoolObject(uint32 db_guid_or_pool_id) { return GetSpawnedPoolData().IsSpawnedObject<T>(db_guid_or_pool_id); }
 
         // grid objects (Dynamic map/instance specific added/removed grid spawns from pool system/etc)
-        MapCellObjectGuids const& GetCellObjectGuids(uint32 cell_id) { return m_gridObjectGuids[cell_id]; }
+        // A copy: the continent cell threads can add or remove pool spawns while a grid loads from it.
+        MapCellObjectGuids GetCellObjectGuids(uint32 cell_id) const
+        {
+            std::lock_guard<std::mutex> lock(m_stateLock);
+            MapCellObjectGuidsMap::const_iterator itr = m_gridObjectGuids.find(cell_id);
+            return itr != m_gridObjectGuids.end() ? itr->second : MapCellObjectGuids();
+        }
         void AddCreatureToGrid(uint32 guid, CreatureData const* data);
         void RemoveCreatureFromGrid(uint32 guid, CreatureData const* data);
         void AddGameobjectToGrid(uint32 guid, GameObjectData const* data);
@@ -116,7 +125,11 @@ class MapPersistentState
 
         bool UnloadIfEmpty();
         void ClearRespawnTimes();
-        bool HasRespawnTimes() const { return !m_creatureRespawnTimes.empty() || !m_goRespawnTimes.empty(); }
+        bool HasRespawnTimes() const
+        {
+            std::lock_guard<std::mutex> lock(m_stateLock);
+            return !m_creatureRespawnTimes.empty() || !m_goRespawnTimes.empty();
+        }
 
     private:
         void SetCreatureRespawnTime(uint32 loguid, time_t t);
@@ -130,6 +143,10 @@ class MapPersistentState
         Map* m_usedByMap;                                   // nullptr if map not loaded, non-nullptr lock MapPersistentState from unload
 
         // persistent data
+        // P8: a leaf lock for the respawn tables and the pool grid spawns below. On a continent the MTCells threads
+        // write them at once (a creature dies or respawns in each band). Nothing else is taken under it: the DB writes
+        // and UnloadIfEmpty run after it is released.
+        mutable std::mutex m_stateLock;
         RespawnTimes m_creatureRespawnTimes;                // lock MapPersistentState from unload, for example for temporary bound dungeon unload delay
         RespawnTimes m_goRespawnTimes;                      // lock MapPersistentState from unload, for example for temporary bound dungeon unload delay
         MapCellObjectGuidsMap m_gridObjectGuids;            // Single map copy specific grid spawn data, like pool spawns

@@ -772,6 +772,9 @@ void GameObject::JustDespawnedWaitingRespawn()
 {
     if (uint16 poolid = sPoolMgr.IsPartOfAPool<GameObject>(GetGUIDLow()))
     {
+        // P8: from a continent cell thread the whole branch runs after the cell phase (Map::RunDeferredPoolOps).
+        if (GetMap()->DeferPoolOp(Map::DeferredPoolOp::GameObjectDespawnThenUpdate, poolid, GetObjectGuid()))
+            return;
         uint32 guidLow = GetGUIDLow();
         MapPersistentState& state = *GetMap()->GetPersistentState();
         sPoolMgr.GetPoolGameObjects(poolid).DespawnObject(state, guidLow); // Calls 'AddObjectToRemoveList', so the object is deleted. Do not use any class method / attribute!
@@ -926,7 +929,8 @@ void GameObject::Delete()
     SetUInt32Value(GAMEOBJECT_FLAGS, GetGOInfo()->flags);
 
     if (uint16 poolid = sPoolMgr.IsPartOfAPool<GameObject>(GetGUIDLow()))
-        sPoolMgr.GetPoolGameObjects(poolid).DespawnObject(*GetMap()->GetPersistentState(), GetGUIDLow());
+        if (!GetMap()->DeferPoolOp(Map::DeferredPoolOp::GameObjectDespawn, poolid, GetObjectGuid()))
+            sPoolMgr.GetPoolGameObjects(poolid).DespawnObject(*GetMap()->GetPersistentState(), GetGUIDLow());
 }
 
 void GameObject::getFishLoot(Loot *fishloot, Player* loot_owner)

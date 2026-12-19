@@ -36,6 +36,32 @@
 #include "Group.h"
 #include "InstanceData.h"
 
+namespace
+{
+// The respawn statements' ids, registered once before first use: the continent cell threads save respawn times at
+// once, and SqlStatementID::init is not safe to race.
+SqlStatementID s_creatureRespawnRepl;
+SqlStatementID s_creatureRespawnDel;
+SqlStatementID s_goRespawnRepl;
+SqlStatementID s_goRespawnDel;
+std::once_flag s_respawnStmtOnce;
+char const* const kCreatureRespawnRepl = "REPLACE INTO creature_respawn (guid, respawntime, instance, map) VALUES ( ?, ?, ?, ?)";
+char const* const kCreatureRespawnDel = "DELETE FROM creature_respawn WHERE guid = ? AND instance = ?";
+char const* const kGoRespawnRepl = "REPLACE INTO gameobject_respawn (guid, respawntime, instance, map) VALUES ( ?, ?, ?, ?)";
+char const* const kGoRespawnDel = "DELETE FROM gameobject_respawn WHERE guid = ? AND instance = ?";
+
+void RegisterRespawnStatements()
+{
+    std::call_once(s_respawnStmtOnce, []()
+    {
+        CharacterDatabase.CreateStatement(s_creatureRespawnRepl, kCreatureRespawnRepl);
+        CharacterDatabase.CreateStatement(s_creatureRespawnDel, kCreatureRespawnDel);
+        CharacterDatabase.CreateStatement(s_goRespawnRepl, kGoRespawnRepl);
+        CharacterDatabase.CreateStatement(s_goRespawnDel, kGoRespawnDel);
+    });
+}
+}
+
 typedef MaNGOS::ClassLevelLockable<MapPersistentStateManager, std::mutex> MapPersistanceStateManagerLock;
 INSTANTIATE_SINGLETON_2(MapPersistentStateManager, MapPersistanceStateManagerLock);
 INSTANTIATE_CLASS_MUTEX(MapPersistentStateManager, std::mutex);
@@ -82,17 +108,16 @@ void MapPersistentState::SaveCreatureRespawnTime(uint32 loguid, time_t t)
     if (GetMapEntry()->IsBattleGround())
         return;
 
-    static SqlStatementID delSpawnTime;
-    static SqlStatementID replSpawnTime;
+    RegisterRespawnStatements();
 
     if (t > sWorld.GetGameTime())
     {
-        SqlStatement stmt = CharacterDatabase.CreateStatement(replSpawnTime, "REPLACE INTO creature_respawn (guid, respawntime, instance, map) VALUES ( ?, ?, ?, ?)");
+        SqlStatement stmt = CharacterDatabase.CreateStatement(s_creatureRespawnRepl, kCreatureRespawnRepl);
         stmt.PExecute(loguid, uint64(t), m_instanceid, GetMapId());
     }
     else
     {
-        SqlStatement stmt = CharacterDatabase.CreateStatement(delSpawnTime, "DELETE FROM creature_respawn WHERE guid = ? AND instance = ?");
+        SqlStatement stmt = CharacterDatabase.CreateStatement(s_creatureRespawnDel, kCreatureRespawnDel);
         stmt.PExecute(loguid, m_instanceid);
     }
 }
@@ -105,47 +130,55 @@ void MapPersistentState::SaveGORespawnTime(uint32 loguid, time_t t)
     if (GetMapEntry()->IsBattleGround())
         return;
 
-    static SqlStatementID delSpawnTime;
-    static SqlStatementID replSpawnTime;
+    RegisterRespawnStatements();
 
     if (t > sWorld.GetGameTime())
     {
-        SqlStatement stmt = CharacterDatabase.CreateStatement(replSpawnTime, "REPLACE INTO gameobject_respawn (guid, respawntime, instance, map) VALUES ( ?, ?, ?, ?)");
+        SqlStatement stmt = CharacterDatabase.CreateStatement(s_goRespawnRepl, kGoRespawnRepl);
         stmt.PExecute(loguid, uint64(t), m_instanceid, GetMapId());
     }
     else
     {
-        SqlStatement stmt = CharacterDatabase.CreateStatement(delSpawnTime, "DELETE FROM gameobject_respawn WHERE guid = ? AND instance = ?");
+        SqlStatement stmt = CharacterDatabase.CreateStatement(s_goRespawnDel, kGoRespawnDel);
         stmt.PExecute(loguid, m_instanceid);
     }
 }
 
 void MapPersistentState::SetCreatureRespawnTime(uint32 loguid, time_t t)
 {
-    if (t > sWorld.GetGameTime())
-        m_creatureRespawnTimes[loguid] = t;
-    else
+    bool const keep = t > sWorld.GetGameTime();
     {
-        m_creatureRespawnTimes.erase(loguid);
-        UnloadIfEmpty();
+        std::lock_guard<std::mutex> lock(m_stateLock);
+        if (keep)
+            m_creatureRespawnTimes[loguid] = t;
+        else
+            m_creatureRespawnTimes.erase(loguid);
     }
+    if (!keep)
+        UnloadIfEmpty();                                    // may delete this state: after the lock is released
 }
 
 void MapPersistentState::SetGORespawnTime(uint32 loguid, time_t t)
 {
-    if (t > sWorld.GetGameTime())
-        m_goRespawnTimes[loguid] = t;
-    else
+    bool const keep = t > sWorld.GetGameTime();
     {
-        m_goRespawnTimes.erase(loguid);
-        UnloadIfEmpty();
+        std::lock_guard<std::mutex> lock(m_stateLock);
+        if (keep)
+            m_goRespawnTimes[loguid] = t;
+        else
+            m_goRespawnTimes.erase(loguid);
     }
+    if (!keep)
+        UnloadIfEmpty();                                    // may delete this state: after the lock is released
 }
 
 void MapPersistentState::ClearRespawnTimes()
 {
-    m_goRespawnTimes.clear();
-    m_creatureRespawnTimes.clear();
+    {
+        std::lock_guard<std::mutex> lock(m_stateLock);
+        m_goRespawnTimes.clear();
+        m_creatureRespawnTimes.clear();
+    }
 
     UnloadIfEmpty();
 }
@@ -155,6 +188,7 @@ void MapPersistentState::AddCreatureToGrid(uint32 guid, CreatureData const* data
     CellPair cell_pair = MaNGOS::ComputeCellPair(data->position.x, data->position.y);
     uint32 cell_id = (cell_pair.y_coord * TOTAL_NUMBER_OF_CELLS_PER_MAP) + cell_pair.x_coord;
 
+    std::lock_guard<std::mutex> lock(m_stateLock);
     m_gridObjectGuids[cell_id].creatures.insert(guid);
 }
 
@@ -163,6 +197,7 @@ void MapPersistentState::RemoveCreatureFromGrid(uint32 guid, CreatureData const*
     CellPair cell_pair = MaNGOS::ComputeCellPair(data->position.x, data->position.y);
     uint32 cell_id = (cell_pair.y_coord * TOTAL_NUMBER_OF_CELLS_PER_MAP) + cell_pair.x_coord;
 
+    std::lock_guard<std::mutex> lock(m_stateLock);
     m_gridObjectGuids[cell_id].creatures.erase(guid);
 }
 
@@ -171,6 +206,7 @@ void MapPersistentState::AddGameobjectToGrid(uint32 guid, GameObjectData const* 
     CellPair cell_pair = MaNGOS::ComputeCellPair(data->position.x, data->position.y);
     uint32 cell_id = (cell_pair.y_coord * TOTAL_NUMBER_OF_CELLS_PER_MAP) + cell_pair.x_coord;
 
+    std::lock_guard<std::mutex> lock(m_stateLock);
     m_gridObjectGuids[cell_id].gameobjects.insert(guid);
 }
 
@@ -179,6 +215,7 @@ void MapPersistentState::RemoveGameobjectFromGrid(uint32 guid, GameObjectData co
     CellPair cell_pair = MaNGOS::ComputeCellPair(data->position.x, data->position.y);
     uint32 cell_id = (cell_pair.y_coord * TOTAL_NUMBER_OF_CELLS_PER_MAP) + cell_pair.x_coord;
 
+    std::lock_guard<std::mutex> lock(m_stateLock);
     m_gridObjectGuids[cell_id].gameobjects.erase(guid);
 }
 

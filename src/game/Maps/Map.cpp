@@ -23,6 +23,7 @@
 #include <chrono>
 #include <mutex>
 #include <unordered_map>
+#include <atomic>
 #include "Config/Config.h"
 #include "MapManager.h"
 #include "Player.h"
@@ -816,8 +817,95 @@ inline void Map::MarkCellsAroundObject(WorldObject const* object)
 }
 
 
+namespace
+{
+// Set while this thread runs a continent's cell band (the MTCells workers and the map's own thread alike).
+thread_local bool t_inCellThreadPhase = false;
+
+struct CellThreadPhaseScope
+{
+    CellThreadPhaseScope() { t_inCellThreadPhase = true; }
+    ~CellThreadPhaseScope() { t_inCellThreadPhase = false; }
+};
+
+bool DeferPoolsEnabled()
+{
+    static bool const enabled = sConfig.GetBoolDefault("MapUpdate.Continents.MTCells.DeferPools", false);
+    return enabled;
+}
+
+std::atomic<uint64> s_deferredPoolOps{0};
+}
+
+bool Map::InCellThreadPhase()
+{
+    return t_inCellThreadPhase;
+}
+
+bool Map::DeferPoolOp(DeferredPoolOp op, uint16 poolId, ObjectGuid const& guid)
+{
+    if (!t_inCellThreadPhase || !DeferPoolsEnabled())
+        return false;
+
+    {
+        std::lock_guard<std::mutex> lock(m_deferredPoolLock);
+        m_deferredPools.push_back({ op, poolId, guid });
+    }
+
+    uint64 const n = ++s_deferredPoolOps;
+    if ((n & (n - 1)) == 0)
+        sLog.outString("POOLS: pool %u change from a cell thread (%s on map %u) run after the cell phase (%llu in all)",
+            uint32(poolId), guid.GetString().c_str(), GetId(), (unsigned long long)n);
+    return true;
+}
+
+void Map::RunDeferredPoolOps()
+{
+    std::vector<DeferredPool> ops;
+    {
+        std::lock_guard<std::mutex> lock(m_deferredPoolLock);
+        ops.swap(m_deferredPools);
+    }
+    if (ops.empty())
+        return;
+
+    MapPersistentState* state = GetPersistentState();
+    if (!state)
+        return;
+
+    for (DeferredPool const& d : ops)
+    {
+        uint32 const lowGuid = d.guid.GetCounter();
+        switch (d.op)
+        {
+            case DeferredPoolOp::CreatureUpdate:
+                sPoolMgr.UpdatePool<Creature>(*state, d.poolId, lowGuid);
+                break;
+            case DeferredPoolOp::GameObjectUpdate:
+                sPoolMgr.UpdatePool<GameObject>(*state, d.poolId, lowGuid);
+                break;
+            case DeferredPoolOp::GameObjectDespawn:
+                sPoolMgr.GetPoolGameObjects(d.poolId).DespawnObject(*state, lowGuid);
+                break;
+            case DeferredPoolOp::GameObjectDespawnThenUpdate:
+                sPoolMgr.GetPoolGameObjects(d.poolId).DespawnObject(*state, lowGuid);
+                if (GameObject* go = GetGameObject(d.guid))
+                {
+                    if (!go->IsDeleted())
+                    {
+                        sLog.outInfo("[Pool #%u] %s is not deleted but should be", uint32(d.poolId), go->GetGuidStr().c_str());
+                        go->AddObjectToRemoveList();
+                    }
+                }
+                sPoolMgr.UpdatePool<GameObject>(*state, d.poolId, lowGuid);
+                break;
+        }
+    }
+}
+
 inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threadId, uint32 totalThreads, uint32 step)
 {
+    CellThreadPhaseScope cellThreadPhase;
     MaNGOS::ObjectUpdater updater(diff, now);
     TypeContainerVisitor<MaNGOS::ObjectUpdater, GridTypeMapContainer  > grid_object_update(updater);
     TypeContainerVisitor<MaNGOS::ObjectUpdater, WorldTypeMapContainer > world_object_update(updater);
@@ -867,6 +955,9 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
         if (job.valid())
             job.wait();
     }
+
+    // P8: the pool changes the cell threads queued, now that no band runs.
+    RunDeferredPoolOps();
 }
 
 inline void Map::UpdateActiveCellsSynch(uint32 now, uint32 diff)

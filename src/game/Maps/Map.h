@@ -453,6 +453,20 @@ class Map : public GridRefManager<NGridType>
         // can't be nullptr for loaded map
         MapPersistentState* GetPersistentState() const { return m_persistentState; }
 
+        // P8: a pool change asked for from a continent's MTCells cell thread (a pooled creature or gameobject respawns,
+        // despawns or is deleted in its band) spawns and despawns objects in other bands' cells and writes the map's
+        // pool state. With MapUpdate.Continents.MTCells.DeferPools = 1 it is queued and run on the map's thread once
+        // the cell phase is over. Returns false (run it now) off a cell thread or with the switch off.
+        enum class DeferredPoolOp : uint8
+        {
+            CreatureUpdate,                 // sPoolMgr.UpdatePool<Creature>
+            GameObjectUpdate,               // sPoolMgr.UpdatePool<GameObject>
+            GameObjectDespawn,              // the pool's DespawnObject (GameObject::Delete)
+            GameObjectDespawnThenUpdate,    // GameObject::JustDespawnedWaitingRespawn's pool branch
+        };
+        bool DeferPoolOp(DeferredPoolOp op, uint16 poolId, ObjectGuid const& guid);
+        static bool InCellThreadPhase();
+
         void AddObjectToRemoveList(WorldObject *obj);
 
         void UpdateObjectVisibility(WorldObject* obj, Cell cell, CellPair cellpair);
@@ -747,6 +761,16 @@ class Map : public GridRefManager<NGridType>
         bool m_bLoadedGrids[MAX_NUMBER_OF_GRIDS][MAX_NUMBER_OF_GRIDS];
 
         std::bitset<TOTAL_NUMBER_OF_CELLS_PER_MAP*TOTAL_NUMBER_OF_CELLS_PER_MAP> marked_cells;
+
+        struct DeferredPool
+        {
+            DeferredPoolOp op;
+            uint16 poolId;
+            ObjectGuid guid;
+        };
+        std::mutex m_deferredPoolLock;
+        std::vector<DeferredPool> m_deferredPools;
+        void RunDeferredPoolOps();
 
         mutable std::mutex      i_objectsToRemove_lock;
         std::set<WorldObject *> i_objectsToRemove;

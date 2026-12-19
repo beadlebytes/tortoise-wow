@@ -315,6 +315,13 @@ MapUpdate.Continents.MTCells.Threads = 1
 
 MapUpdate.Continents.MTCells.SafeDistance = 600
 
+# MapUpdate.Continents.MTCells.DeferPools. 1: a pool change from a cell thread (a pooled creature or gameobject
+# respawns or despawns) is queued and run on the map's thread after the cell phase, since it spawns and despawns
+# objects in other threads' cells. Log: "POOLS: pool N change from a cell thread ... run after the cell phase".
+# Default: 0.
+
+MapUpdate.Continents.MTCells.DeferPools = 0
+
 # Continents.MotionUpdate.Threads. Parallelized execution of cells from same map.
 
 Continents.MotionUpdate.Threads = 1

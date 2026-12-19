@@ -813,7 +813,8 @@ void Creature::Update(uint32 update_diff, uint32 diff)
                 if (uint16 poolid = sPoolMgr.IsPartOfAPool<Creature>(GetGUIDLow()))
                 {
                     // Will eventually call AddObjectToRemoveList
-                    sPoolMgr.UpdatePool<Creature>(*GetMap()->GetPersistentState(), poolid, GetGUIDLow());
+                    if (!GetMap()->DeferPoolOp(Map::DeferredPoolOp::CreatureUpdate, poolid, GetObjectGuid()))
+                        sPoolMgr.UpdatePool<Creature>(*GetMap()->GetPersistentState(), poolid, GetGUIDLow());
                     return;
                 }
             }
@@ -869,7 +870,8 @@ void Creature::Update(uint32 update_diff, uint32 diff)
                 {
                     // since pool system can fail to roll unspawned object, this one can remain spawned, so must set respawn nevertheless
                     if (uint16 poolid = sPoolMgr.IsPartOfAPool<Creature>(GetGUIDLow()))
-                        sPoolMgr.UpdatePool<Creature>(*GetMap()->GetPersistentState(), poolid, GetGUIDLow());
+                        if (!GetMap()->DeferPoolOp(Map::DeferredPoolOp::CreatureUpdate, poolid, GetObjectGuid()))
+                            sPoolMgr.UpdatePool<Creature>(*GetMap()->GetPersistentState(), poolid, GetGUIDLow());
 
                     if (IsInWorld())                        // can be despawned by update pool
                     {
