@@ -264,7 +264,7 @@ MapUpdate.MinGridActivationDistance = 57
 # Yards around a headless player (a bot: a session made without a client) inside which
 # creatures and objects of a continent are kept updated. 0 = the same distance as for everyone
 # (the grid activation distance, which follows Visibility.Distance.Continents). A value below
-# one cell (67) counts as one cell. A bot in combat always gets the full distance.
+# one cell (33.3 yd: a grid's 533.3 yd over 16 cells) counts as one cell. A bot in combat always gets the full distance.
 # A real player always keeps everything within the full distance of themselves updated.
 # With many bots a value near 100 saves most of the continents' update time; creatures
 # farther than this from every player and bot stand still until someone comes near.
@@ -273,7 +273,7 @@ MapUpdate.HeadlessGridActivationDistance = 0
 # MapUpdate.ActiveObjectGridActivationDistance
 # Yards around an active object that is not a player (mostly the creatures of patrol
 # formations) inside which creatures and objects of a continent are kept updated.
-# 0 = the full grid activation distance, as for a player. A value below one cell (67)
+# 0 = the full grid activation distance, as for a player. A value below one cell (33.3)
 # counts as one cell. A creature in combat or controlled by a player always gets the full
 # distance, and so does anything a player is looking through (mind vision). Read once at
 # startup: ".reload config" does not change it. With many bots and MapUpdate.HeadlessGridActivationDistance

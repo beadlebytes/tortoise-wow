@@ -873,6 +873,19 @@ namespace
 // Set while this thread runs a continent's cell band (the MTCells workers and the map's own thread alike).
 thread_local bool t_inCellThreadPhase = false;
 
+// K-4: on a sampled pass each cell band slot also counts the objects in the cells it visits (the ObjectUpdater updates
+// creatures, game objects and dynamic objects; players and corpses are not updated by the cells).
+thread_local bool t_countCellObjects = false;
+thread_local uint64 t_cellObjects[3] = { 0, 0, 0 }; // creatures, game objects, dynamic objects
+
+struct CellObjectCounter
+{
+    template<class T> void Visit(GridRefManager<T>&) {}
+    void Visit(CreatureMapType& m) { t_cellObjects[0] += m.getSize(); }
+    void Visit(GameObjectMapType& m) { t_cellObjects[1] += m.getSize(); }
+    void Visit(DynamicObjectMapType& m) { t_cellObjects[2] += m.getSize(); }
+};
+
 struct CellThreadPhaseScope
 {
     CellThreadPhaseScope() { t_inCellThreadPhase = true; }
@@ -960,6 +973,10 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
     MaNGOS::ObjectUpdater updater(diff, now);
     TypeContainerVisitor<MaNGOS::ObjectUpdater, GridTypeMapContainer  > grid_object_update(updater);
     TypeContainerVisitor<MaNGOS::ObjectUpdater, WorldTypeMapContainer > world_object_update(updater);
+    CellObjectCounter counter;
+    TypeContainerVisitor<CellObjectCounter, GridTypeMapContainer  > grid_object_count(counter);
+    TypeContainerVisitor<CellObjectCounter, WorldTypeMapContainer > world_object_count(counter);
+    bool const countObjects = t_countCellObjects;
 
     int safeDistCells = sWorld.getConfig(CONFIG_UINT32_MTCELLS_SAFEDISTANCE) / SIZE_OF_GRID_CELL + 1;
     totalThreads *= 2;
@@ -977,6 +994,11 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
             CellPair pair(x, y);
             Cell cell(pair);
             cell.SetNoCreate();
+            if (countObjects)
+            {
+                Visit(cell, grid_object_count);
+                Visit(cell, world_object_count);
+            }
             Visit(cell, grid_object_update);
             Visit(cell, world_object_update);
         }
@@ -995,24 +1017,177 @@ struct CellBandBusy
     uint64 maxUs = 0;   // per step: the busiest slot, summed
     uint64 sumUs = 0;   // per step: all slots, summed (mean = sumUs / slots)
     uint64 steps = 0;
+    uint64 skipped = 0; // K-4: sampled steps, not timed; the times are scaled up by (steps + skipped) / steps
     uint32 slots = 0;   // the last step's slot count (threads + the map's own)
 };
 CellBandBusy g_cellBandBusy[2];
+
+// K-4 measure (planner 2026-12-19): on the two continents, while Diag.CoreProfile.IntervalSec is set, one cell pass in
+// kCellSourceSampleEvery splits the marked cells by what marked them (a cell can be marked by several kinds: "any" =
+// cells a kind marks, "alone" = cells only that kind marks, which is what removing that kind would save) and counts the
+// objects in the marked cells (what the cell update costs scales with). The sampled passes are left out of the K-3
+// band times (counting adds to them). Touched only by the map's own thread, except the object counts (atomic, added by
+// each band slot); printed and cleared with the COREPROF window.
+constexpr uint32 kCellSourceSampleEvery = 16;
+
+enum CellSource : uint8
+{
+    CELL_SRC_PLAYER,          // a real player (a client)
+    CELL_SRC_BOT_AWAKE,       // a headless player out of combat with a reach
+    CELL_SRC_BOT_ASLEEP,      // a headless player asleep (K-2: its own cell)
+    CELL_SRC_BOT_COMBAT,      // a headless player in combat
+    CELL_SRC_GO,              // an active game object (doors, large objects)
+    CELL_SRC_FORMATION,       // an active creature of a formation, out of combat
+    CELL_SRC_CREATURE_COMBAT, // an active creature in combat (the full reach)
+    CELL_SRC_OTHER,           // any other active object (other active creatures, far sight targets)
+    CELL_SRC_COUNT
+};
+char const* const kCellSourceNames[CELL_SRC_COUNT] =
+    { "player", "bot awake", "bot asleep", "bot combat", "go", "formation", "creature combat", "other" };
+
+struct CellSourceProfile
+{
+    std::vector<uint8> mask;     // per cell: the kinds that marked it (bit per CellSource), zeroed after each tally
+    std::vector<uint32> touched; // the cells with a nonzero mask
+    uint32 passCounter = 0;
+    uint64 passes = 0;
+    uint64 marked = 0;
+    uint64 sources[CELL_SRC_COUNT] = {};
+    uint64 any[CELL_SRC_COUNT] = {};
+    uint64 alone[CELL_SRC_COUNT] = {};
+    std::atomic<uint64> objects[3] = {}; // creatures, game objects, dynamic objects
+
+    void Tally()
+    {
+        for (uint32 cellId : touched)
+        {
+            uint8 const m = mask[cellId];
+            for (uint32 c = 0; c < CELL_SRC_COUNT; ++c)
+            {
+                uint8 const bit = uint8(1u << c);
+                if (m & bit)
+                {
+                    ++any[c];
+                    if (m == bit)
+                        ++alone[c];
+                }
+            }
+            mask[cellId] = 0;
+        }
+        marked += touched.size();
+        ++passes;
+        touched.clear();
+    }
+
+    void Reset()
+    {
+        passes = 0;
+        marked = 0;
+        for (uint32 c = 0; c < CELL_SRC_COUNT; ++c)
+            sources[c] = any[c] = alone[c] = 0;
+        for (auto& n : objects)
+            n.store(0, std::memory_order_relaxed);
+    }
+};
+CellSourceProfile g_cellSource[2];
+
+CellSource CellSourceOf(WorldObject const* object, float reach)
+{
+    if (object->IsPlayer())
+    {
+        Player const* player = static_cast<Player const*>(object);
+        WorldSession const* session = player->GetSession();
+        if (!session || !session->IsHeadless())
+            return CELL_SRC_PLAYER;
+        if (player->IsInCombat())
+            return CELL_SRC_BOT_COMBAT;
+        return reach <= 0.0f ? CELL_SRC_BOT_ASLEEP : CELL_SRC_BOT_AWAKE;
+    }
+    if (object->IsGameObject())
+        return CELL_SRC_GO;
+    if (object->IsCreature())
+    {
+        Creature const* creature = static_cast<Creature const*>(object);
+        if (creature->IsInCombat())
+            return CELL_SRC_CREATURE_COMBAT;
+        if (CreatureGroup* group = creature->GetCreatureGroup())
+            if (group->IsFormation())
+                return CELL_SRC_FORMATION;
+    }
+    return CELL_SRC_OTHER;
+}
+
+// MarkCellsAroundObject plus the per-cell kind bits (the same reach, computed once).
+void MarkCellsBySource(Map* map, CellSourceProfile& prof, WorldObject const* object)
+{
+    if (!object || !object->IsInWorld() || !object->IsPositionValid())
+        return;
+
+    float const reach = CellUpdateReach(map, object);
+    CellSource const source = CellSourceOf(object, reach);
+    ++prof.sources[source];
+    uint8 const bit = uint8(1u << source);
+    CellArea area = Cell::CalculateCellArea(object->GetPositionX(), object->GetPositionY(), reach);
+    for (uint32 x = area.low_bound.x_coord; x <= area.high_bound.x_coord; ++x)
+    {
+        for (uint32 y = area.low_bound.y_coord; y <= area.high_bound.y_coord; ++y)
+        {
+            uint32 const cellId = (y * TOTAL_NUMBER_OF_CELLS_PER_MAP) + x;
+            map->markCell(cellId);
+            uint8& m = prof.mask[cellId];
+            if (!m)
+                prof.touched.push_back(cellId);
+            m |= bit;
+        }
+    }
+}
+
+// A band slot's object counts, after its callback (any thread).
+void FlushCellObjects(CellSourceProfile* prof)
+{
+    if (!prof)
+        return;
+    for (uint32 k = 0; k < 3; ++k)
+    {
+        prof->objects[k].fetch_add(t_cellObjects[k], std::memory_order_relaxed);
+        t_cellObjects[k] = 0;
+    }
+    t_countCellObjects = false;
+}
 } // namespace
 
 inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
 {
     resetMarkedCells();
 
-    // Mark all cells that need update
-    for (m_mapRefIter = m_mapRefManager.begin(); m_mapRefIter != m_mapRefManager.end(); ++m_mapRefIter)
-        MarkCellsAroundObject(m_mapRefIter->getSource());
+    bool const bandProf = GetId() < 2 && CoreProfileIntervalMs() != 0;
+    // K-4: a sampled pass marks the same cells and records which kinds marked them.
+    CellSourceProfile* const srcProf =
+        bandProf && ++g_cellSource[GetId()].passCounter % kCellSourceSampleEvery == 0 ? &g_cellSource[GetId()] : nullptr;
+    if (!srcProf)
+    {
+        // Mark all cells that need update
+        for (m_mapRefIter = m_mapRefManager.begin(); m_mapRefIter != m_mapRefManager.end(); ++m_mapRefIter)
+            MarkCellsAroundObject(m_mapRefIter->getSource());
 
-    for (m_activeNonPlayersIter = m_activeNonPlayers.begin(); m_activeNonPlayersIter != m_activeNonPlayers.end(); ++m_activeNonPlayersIter)
-        MarkCellsAroundObject(*m_activeNonPlayersIter);
+        for (m_activeNonPlayersIter = m_activeNonPlayers.begin(); m_activeNonPlayersIter != m_activeNonPlayers.end(); ++m_activeNonPlayersIter)
+            MarkCellsAroundObject(*m_activeNonPlayersIter);
+    }
+    else
+    {
+        if (srcProf->mask.empty())
+            srcProf->mask.assign(size_t(TOTAL_NUMBER_OF_CELLS_PER_MAP) * TOTAL_NUMBER_OF_CELLS_PER_MAP, 0);
+
+        for (m_mapRefIter = m_mapRefManager.begin(); m_mapRefIter != m_mapRefManager.end(); ++m_mapRefIter)
+            MarkCellsBySource(this, *srcProf, m_mapRefIter->getSource());
+
+        for (m_activeNonPlayersIter = m_activeNonPlayers.begin(); m_activeNonPlayersIter != m_activeNonPlayers.end(); ++m_activeNonPlayersIter)
+            MarkCellsBySource(this, *srcProf, *m_activeNonPlayersIter);
+
+        srcProf->Tally();
+    }
 
     const int nthreads = m_cellThreads->size();
-    bool const bandProf = GetId() < 2 && CoreProfileIntervalMs() != 0;
     std::vector<uint32> busyUs;
     for (int step = 0; step < 2; step++)
     {
@@ -1033,17 +1208,26 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
         busyUs.assign(nthreads + 1, 0);
         uint32* const busy = busyUs.data();
         for (int i = 0; i < nthreads; ++i)
-            m_cellThreads << [this, diff, now, i, nthreads, step, busy](){
+            m_cellThreads << [this, diff, now, i, nthreads, step, busy, srcProf](){
                 auto const start = std::chrono::steady_clock::now();
+                t_countCellObjects = srcProf != nullptr;
                 UpdateActiveCellsCallback(diff, now, i, nthreads+1, step);
                 busy[i] = uint32(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
+                FlushCellObjects(srcProf);
             };
         std::future<void> job = m_cellThreads->processWorkload();
         auto const start = std::chrono::steady_clock::now();
+        t_countCellObjects = srcProf != nullptr;
         UpdateActiveCellsCallback(diff, now, nthreads, nthreads+1, step);
         busy[nthreads] = uint32(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
+        FlushCellObjects(srcProf);
         if (job.valid())
             job.wait();
+        if (srcProf)
+        {
+            ++g_cellBandBusy[GetId()].skipped; // K-4: counting adds to a sampled pass's slot times; K-3 leaves it out
+            continue;
+        }
 
         CellBandBusy& stats = g_cellBandBusy[GetId()];
         uint32 maxUs = 0;
@@ -1505,12 +1689,31 @@ void Map::Update(uint32 t_diff)
             CellBandBusy& band = g_cellBandBusy[GetId()];
             if (band.steps && band.slots)
             {
-                double const meanUs = double(band.sumUs) / band.slots;
+                double const scale = double(band.steps + band.skipped) / band.steps; // K-4: per update as before
+                double const meanUs = double(band.sumUs) / band.slots * scale;
                 sLog.out(LOG_PERFORMANCE, "COREPROF cells map %u: bands max= %.2f ms mean= %.2f ms per update (max/mean %.2f) n= %u slots x 2 steps, %llu steps, safe= %u cells",
-                    GetId(), band.maxUs / n, meanUs / n, meanUs > 0.0 ? double(band.maxUs) / meanUs : 0.0, band.slots,
+                    GetId(), band.maxUs * scale / n, meanUs / n, meanUs > 0.0 ? double(band.maxUs) * scale / meanUs : 0.0, band.slots,
                     (unsigned long long)band.steps, sWorld.getConfig(CONFIG_UINT32_MTCELLS_SAFEDISTANCE) / uint32(SIZE_OF_GRID_CELL) + 1);
             }
             band = CellBandBusy();
+            // K-4: per sampled pass, each kind: objects of that kind | cells it marks / cells only it marks.
+            CellSourceProfile& src = g_cellSource[GetId()];
+            if (src.passes)
+            {
+                double const p = double(src.passes);
+                std::string kinds;
+                char part[96];
+                for (uint32 c = 0; c < CELL_SRC_COUNT; ++c)
+                {
+                    snprintf(part, sizeof(part), " | %s %.0f: %.0f/%.0f", kCellSourceNames[c], src.sources[c] / p, src.any[c] / p, src.alone[c] / p);
+                    kinds += part;
+                }
+                sLog.out(LOG_PERFORMANCE, "COREPROF cell sources map %u (%llu sampled passes; per pass, kind objects: cells marked/marked by it alone): marked %.0f%s | objects in marked cells: creatures %.0f, game objects %.0f, dynamic %.0f",
+                    GetId(), (unsigned long long)src.passes, src.marked / p, kinds.c_str(),
+                    src.objects[0].load(std::memory_order_relaxed) / p, src.objects[1].load(std::memory_order_relaxed) / p,
+                    src.objects[2].load(std::memory_order_relaxed) / p);
+            }
+            src.Reset();
             if (GetId() == 0)
             {
                 uint64 const skipped = g_objupdValuesSkipped.exchange(0, std::memory_order_relaxed);
