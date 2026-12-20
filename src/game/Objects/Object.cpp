@@ -733,7 +733,10 @@ void Object::BuildValuesUpdate(uint8 updatetype, ByteBuffer * data, UpdateMask *
                 else if (index == PLAYER_FLAGS && (m_uint32Values[index] & PLAYER_FLAGS_FFA_PVP))
                 {
                     Player* owner = ((Unit*)this)->GetCharmerOrOwnerPlayerOrPlayerItself();
-                    if (owner && owner != target && owner->IsInSameRaidWith(target))
+                    // GM.FollowAnyPlayer: the same for any other player, for a viewer in GM mode (sent value only).
+                    bool const gmView = GetTypeId() == TYPEID_PLAYER && target != this && target->IsGameMaster() &&
+                        g_gmFollowAnyPlayer.load(std::memory_order_relaxed);
+                    if (gmView || (owner && owner != target && owner->IsInSameRaidWith(target)))
                         *data << uint32(m_uint32Values[index] & ~PLAYER_FLAGS_FFA_PVP);
                     else
                         *data << uint32(m_uint32Values[index]);

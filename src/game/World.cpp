@@ -162,8 +162,8 @@ ToyManager sToyMgr;
 // relaxed is enough for one flag).
 std::atomic<bool> g_instanceHeadlessSessionsUnlimited{false};
 
-// GM.FollowAnyPlayer (LoadConfigSettings; read by Object::BuildValuesUpdate on the map and object-update threads and by
-// Player::SetGameMaster). A plain global, so World.h stays unchanged.
+// GM.FollowAnyPlayer (LoadConfigSettings; read by Object::BuildValuesUpdate on the map and object-update
+// threads). A plain global, so World.h stays unchanged.
 std::atomic<bool> g_gmFollowAnyPlayer{false};
 
 /// World constructor
