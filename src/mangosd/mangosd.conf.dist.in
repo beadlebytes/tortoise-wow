@@ -1715,6 +1715,13 @@ GM.AllowPublicChannels = 1
 
 GM.StartOnGMIsland = 1
 
+# GM.FollowAnyPlayer. While in GM mode, show every other player with the GM's own faction, meant to let the GM /follow
+# Alliance and Horde players alike. Display only: factions, combat and bots on the server do not change.
+# After changing it with a config reload, turn GM mode off and on to refresh the players already in view.
+#        Default: 0 (off)
+
+GM.FollowAnyPlayer = 0
+
 # GMTickets.Enable. Allow opening support tickets.
 
 GMTickets.Enable = 1

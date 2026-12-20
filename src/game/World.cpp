@@ -162,6 +162,10 @@ ToyManager sToyMgr;
 // relaxed is enough for one flag).
 std::atomic<bool> g_instanceHeadlessSessionsUnlimited{false};
 
+// GM.FollowAnyPlayer (LoadConfigSettings; read by Object::BuildValuesUpdate on the map and object-update threads and by
+// Player::SetGameMaster). A plain global, so World.h stays unchanged.
+std::atomic<bool> g_gmFollowAnyPlayer{false};
+
 /// World constructor
 World::World():
     m_playerLimit(0),
@@ -1228,6 +1232,12 @@ void World::LoadConfigSettingsFromFile(bool reload)
     setConfig(CONFIG_BOOL_GMS_ALLOW_PUBLIC_CHANNELS,         "GM.AllowPublicChannels", false);
     setConfig(CONFIG_BOOL_GM_JOIN_OPPOSITE_FACTION_CHANNELS, "GM.JoinOppositeFactionChannels", false);
     setConfig(CONFIG_BOOL_GM_START_ON_GM_ISLAND, "GM.StartOnGMIsland", true);
+    // GM.FollowAnyPlayer: a viewer in GM mode is sent its own faction template for every other player, meant to let
+    // the client /follow either side (the client's own check is not proven). Display only. Read at start and at each config reload.
+    bool const gmFollowAny = sConfig.GetBoolDefault("GM.FollowAnyPlayer", false);
+    g_gmFollowAnyPlayer.store(gmFollowAny, std::memory_order_relaxed);
+    sLog.outString("GM.FollowAnyPlayer = %u: players are shown to a viewer in GM mode with %s faction template",
+        uint32(gmFollowAny), gmFollowAny ? "the viewer's own" : "their own");
     setConfig(CONFIG_BOOL_GMTICKETS_ENABLE,           "GMTickets.Enable", true);
     setConfig(CONFIG_UINT32_GMTICKETS_MINLEVEL,       "GMTickets.MinLevel", 0);
     setConfig(CONFIG_UINT32_GMTICKETS_ADMIN_SECURITY, "GMTickets.Admin.Security", SEC_CONSOLE);

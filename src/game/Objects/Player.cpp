@@ -3455,6 +3455,8 @@ struct SetGameMasterOffHelper
     uint32 faction;
 };
 
+extern std::atomic<bool> g_gmFollowAnyPlayer; // World.cpp, GM.FollowAnyPlayer
+
 void Player::SetGameMaster(bool on)
 {
     if (on)
@@ -3504,6 +3506,10 @@ void Player::SetGameMaster(bool on)
     RefreshBitsForVisibleUnits(&m, TYPEMASK_UNIT);
     m.SetCount(PLAYER_END);
     m.SetBit(UNIT_FIELD_FLAGS);
+    // GM.FollowAnyPlayer: the faction shown for other players depends on this player's GM mode (BuildValuesUpdate), so
+    // resend it for the players already in view, on and off.
+    if (g_gmFollowAnyPlayer.load(std::memory_order_relaxed))
+        m.SetBit(UNIT_FIELD_FACTIONTEMPLATE);
     RefreshBitsForVisibleUnits(&m, TYPEMASK_PLAYER);
 }
 

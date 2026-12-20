@@ -519,6 +519,8 @@ void Object::BuildMovementUpdate(ByteBuffer * data, uint8 updateFlags) const
     }
 }
 
+extern std::atomic<bool> g_gmFollowAnyPlayer; // World.cpp, GM.FollowAnyPlayer
+
 void Object::BuildValuesUpdate(uint8 updatetype, ByteBuffer * data, UpdateMask *updateMask, Player *target) const
 {
     if (!target)
@@ -716,6 +718,11 @@ void Object::BuildValuesUpdate(uint8 updatetype, ByteBuffer * data, UpdateMask *
                             if (static_cast<Player const*>(owner)->IsInInterFactionMode() && target->IsInInterFactionMode())
                                 forceFriendly = true;
                     }
+                    // GM.FollowAnyPlayer: any other player, for a viewer in GM mode. Only the sent value changes; the
+                    // stored faction, which every server-side check reads, does not.
+                    if (GetTypeId() == TYPEID_PLAYER && target != this && target->IsGameMaster() &&
+                        g_gmFollowAnyPlayer.load(std::memory_order_relaxed))
+                        forceFriendly = true;
                     uint32 faction = m_uint32Values[index];
                     if (forceFriendly)
                         faction = target->GetFactionTemplateId();
