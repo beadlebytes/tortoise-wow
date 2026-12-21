@@ -23,6 +23,7 @@
 #include "Log.h"
 #include "Map.h"
 #include "Transport.h"
+#include "VMapFactory.h"
 
 #include <array>
 #include <tuple>
@@ -54,6 +55,117 @@ PathInfo::PathInfo(const Unit* owner) :
 }
 
 
+PathInfo::PathInfo(PathSource const& source) :
+    m_polyLength(0), m_type(PATHFIND_BLANK), m_useStraightPath(false), m_forceDestination(false),
+    m_pointPathLimit(MAX_POINT_PATH_LENGTH), m_transport(nullptr), m_sourceUnit(nullptr), m_source(source),
+    m_navMesh(nullptr), m_navMeshQuery(nullptr), m_targetAllowedFlags(0)
+{
+    createFilter();
+}
+
+PathSource PathSource::From(Unit const* unit)
+{
+    PathSource s;
+    s.map = unit->FindMap();
+    s.terrain = s.map ? s.map->GetTerrain() : nullptr;
+    s.mapId = unit->GetMapId();
+    unit->GetZoneAndAreaId(s.zoneId, s.areaId);
+    s.guidLow = unit->GetGUIDLow();
+    unit->GetSafePosition(s.x, s.y, s.z, nullptr);
+    s.boundingRadius = unit->GetObjectBoundingRadius();
+    s.canWalk = unit->CanWalk();
+    s.canSwim = unit->CanSwim();
+    s.canFly = unit->CanFly();
+    s.isPlayer = unit->GetTypeId() == TYPEID_PLAYER;
+    s.isFlyingCreature = unit->GetTypeId() == TYPEID_UNIT && ((Creature const*)unit)->CanFly();
+    s.ignorePathfinding = unit->HasUnitState(UNIT_STAT_IGNORE_PATHFINDING);
+    return s;
+}
+
+uint32 PathInfo::srcMapId() const { return m_sourceUnit ? m_sourceUnit->GetMapId() : m_source.mapId; }
+bool PathInfo::srcCanWalk() const { return m_sourceUnit ? m_sourceUnit->CanWalk() : m_source.canWalk; }
+bool PathInfo::srcCanSwim() const { return m_sourceUnit ? m_sourceUnit->CanSwim() : m_source.canSwim; }
+bool PathInfo::srcCanFly() const { return m_sourceUnit ? m_sourceUnit->CanFly() : m_source.canFly; }
+bool PathInfo::srcIsPlayer() const { return m_sourceUnit ? m_sourceUnit->GetTypeId() == TYPEID_PLAYER : m_source.isPlayer; }
+bool PathInfo::srcIsFlyingCreature() const
+{
+    return m_sourceUnit ? (m_sourceUnit->GetTypeId() == TYPEID_UNIT && ((Creature const*)m_sourceUnit)->CanFly()) : m_source.isFlyingCreature;
+}
+bool PathInfo::srcIgnorePathfinding() const
+{
+    return m_sourceUnit ? m_sourceUnit->HasUnitState(UNIT_STAT_IGNORE_PATHFINDING) : m_source.ignorePathfinding;
+}
+float PathInfo::srcBoundingRadius() const { return m_sourceUnit ? m_sourceUnit->GetObjectBoundingRadius() : m_source.boundingRadius; }
+uint32 PathInfo::srcGuidLow() const { return m_sourceUnit ? m_sourceUnit->GetGUIDLow() : m_source.guidLow; }
+char const* PathInfo::srcName() const { return m_sourceUnit ? m_sourceUnit->GetName() : "path source"; }
+TerrainInfo const* PathInfo::srcTerrain() const { return m_sourceUnit ? m_sourceUnit->GetTerrain() : m_source.terrain; }
+
+void PathInfo::srcZoneAndArea(uint32& zoneId, uint32& areaId) const
+{
+    if (m_sourceUnit)
+        m_sourceUnit->GetZoneAndAreaId(zoneId, areaId);
+    else
+    {
+        zoneId = m_source.zoneId;
+        areaId = m_source.areaId;
+    }
+}
+
+void PathInfo::srcSafePosition(float& x, float& y, float& z) const
+{
+    if (m_sourceUnit)
+        m_sourceUnit->GetSafePosition(x, y, z, m_transport);
+    else
+    {
+        x = m_source.x;
+        y = m_source.y;
+        z = m_source.z;
+    }
+}
+
+void PathInfo::srcPosition(float& x, float& y, float& z) const
+{
+    if (m_sourceUnit)
+    {
+        x = m_sourceUnit->GetPositionX();
+        y = m_sourceUnit->GetPositionY();
+        z = m_sourceUnit->GetPositionZ();
+    }
+    else
+    {
+        x = m_source.x;
+        y = m_source.y;
+        z = m_source.z;
+    }
+}
+
+// Same as WorldObject::UpdateGroundPositionZ.
+void PathInfo::srcGroundZ(float x, float y, float& z) const
+{
+    if (m_sourceUnit)
+    {
+        m_sourceUnit->UpdateGroundPositionZ(x, y, z);
+        return;
+    }
+    float const newZ = m_source.map->GetHeight(x, y, z, true);
+    if (newZ > INVALID_HEIGHT)
+        z = newZ + 0.05f;
+}
+
+// Same as Map::FindCollisionModel, which only adds coord asserts.
+bool PathInfo::srcFindCollisionModel(float x1, float y1, float z1, float x2, float y2, float z2) const
+{
+    if (m_sourceUnit)
+        return m_sourceUnit->GetMap()->FindCollisionModel(x1, y1, z1, x2, y2, z2) != nullptr;
+    return VMAP::VMapFactory::createOrGetVMapManager()->FindCollisionModel(m_source.mapId, x1, y1, z1, x2, y2, z2) != nullptr;
+}
+
+bool PathInfo::srcDynamicHitPos(Vector3 const& start, Vector3 const& end, Vector3& out) const
+{
+    Map const* map = m_sourceUnit ? m_sourceUnit->GetMap() : m_source.map;
+    return map->GetDynamicObjectHitPos(start, end, out, -0.1f);
+}
+
 PathInfo::~PathInfo()
 {
     //DEBUG_FILTER_LOG(LOG_FILTER_PATHFINDING, "++ PathInfo::~PathInfo() for %u \n", m_sourceUnit->GetGUID());
@@ -67,7 +179,7 @@ void PathInfo::setPathLengthLimit(float dist)
 bool PathInfo::calculate(float destX, float destY, float destZ, bool forceDest, bool offsets)
 {
     float x, y, z;
-    m_sourceUnit->GetSafePosition(x, y, z, m_transport);
+    srcSafePosition(x, y, z);
 
     return calculate(Vector3(x, y, z), Vector3(destX, destY, destZ), forceDest, offsets);
 }
@@ -85,7 +197,7 @@ bool PathInfo::calculate(Vector3 const& start, Vector3 dest, bool forceDest, boo
         m_navMeshQuery = mmap->GetModelNavMeshQuery(m_transport->GetDisplayId());
     }
     else
-        m_navMeshQuery = mmap->GetNavMeshQuery(m_sourceUnit->GetMapId());
+        m_navMeshQuery = mmap->GetNavMeshQuery(srcMapId());
 
     if (m_navMeshQuery)
         m_navMesh = m_navMeshQuery->getAttachedNavMesh();
@@ -103,7 +215,7 @@ bool PathInfo::calculate(Vector3 const& start, Vector3 dest, bool forceDest, boo
 
     // make sure navMesh works - we can run on map w/o mmap
     // check if the start and end point have a .mmtile loaded (can we pass via not loaded tile on the way?)
-    if (!m_navMesh || !m_navMeshQuery || m_sourceUnit->HasUnitState(UNIT_STAT_IGNORE_PATHFINDING) ||
+    if (!m_navMesh || !m_navMeshQuery || srcIgnorePathfinding() ||
             !HaveTiles(start) || !HaveTiles(dest))
     {
         BuildShortcut();
@@ -115,7 +227,7 @@ bool PathInfo::calculate(Vector3 const& start, Vector3 dest, bool forceDest, boo
 
     // check if destination moved - if not we can optimize something here
     // we are following old, precalculated path?
-    float dist = m_sourceUnit->GetObjectBoundingRadius();
+    float dist = srcBoundingRadius();
     if (inRange(oldDest, dest, dist, dist) && m_pathPoints.size() > 2)
     {
         // our target is not moving - we just coming closer
@@ -131,16 +243,15 @@ bool PathInfo::calculate(Vector3 const& start, Vector3 dest, bool forceDest, boo
 
         if (m_type & PATHFIND_NOPATH)
         {
-            const Unit* owner = m_sourceUnit; // to pull into lambda without pulling in the full member.
+            uint32 ownerZoneId = 0, ownerAreaId = 0;
+            srcZoneAndArea(ownerZoneId, ownerAreaId);
+            uint32 const ownerMapId = srcMapId();
 
-            bool ignoreMmaps = std::find_if(std::begin(NoMovementAreas), std::end(NoMovementAreas), [owner](const restricted_movement_t& t)
+            bool ignoreMmaps = std::find_if(std::begin(NoMovementAreas), std::end(NoMovementAreas), [=](const restricted_movement_t& t)
                 {
                     const auto& [mapId, areaId, zoneId] = t;
 
-                    uint32 ownerZoneId = 0, ownerAreaId = 0;
-                    owner->GetZoneAndAreaId(ownerZoneId, ownerAreaId);
-
-                    if (owner->GetMapId() == mapId && ownerZoneId == zoneId && ownerAreaId == areaId)
+                    if (ownerMapId == mapId && ownerZoneId == zoneId && ownerAreaId == areaId)
                         return true;
 
                     return false;
@@ -196,14 +307,14 @@ void PathInfo::BuildPolyPath(const Vector3 &startPos, const Vector3 &endPos)
     float startPoint[VERTEX_SIZE] = {startPos.y, startPos.z, startPos.x};
     float endPoint[VERTEX_SIZE] = {endPos.y, endPos.z, endPos.x};
 
-    bool const canSwimToDestination = m_sourceUnit->CanSwim() &&
-        m_sourceUnit->GetTerrain()->IsSwimmable(startPos.x, startPos.y, startPos.z) &&
-        m_sourceUnit->GetTerrain()->IsSwimmable(endPos.x, endPos.y, endPos.z);
+    bool const canSwimToDestination = srcCanSwim() &&
+        srcTerrain()->IsSwimmable(startPos.x, startPos.y, startPos.z) &&
+        srcTerrain()->IsSwimmable(endPos.x, endPos.y, endPos.z);
 
     // First case : easy flying / swimming
-    if (canSwimToDestination || m_sourceUnit->CanFly())
+    if (canSwimToDestination || srcCanFly())
     {
-        if (!m_sourceUnit->GetMap()->FindCollisionModel(startPos.x, startPos.y, startPos.z, endPos.x, endPos.y, endPos.z))
+        if (!srcFindCollisionModel(startPos.x, startPos.y, startPos.z, endPos.x, endPos.y, endPos.z))
         {
             if (canSwimToDestination)
                 BuildUnderwaterPath();
@@ -214,7 +325,7 @@ void PathInfo::BuildPolyPath(const Vector3 &startPos, const Vector3 &endPos)
             }
             return;
         }
-        else if (m_sourceUnit->CanFly())
+        else if (srcCanFly())
             m_forceDestination = true;
     }
     dtPolyRef startPoly = getPolyByLocation(startPoint, &distToStartPoly);
@@ -228,11 +339,11 @@ void PathInfo::BuildPolyPath(const Vector3 &startPos, const Vector3 &endPos)
         //DEBUG_FILTER_LOG(LOG_FILTER_PATHFINDING, "++ BuildPolyPath :: (startPoly == 0 || endPoly == 0)\n");
         BuildShortcut();
         // Check for swimming or flying shortcut
-        if ((startPoly == INVALID_POLYREF && m_sourceUnit->GetTerrain()->IsSwimmable(startPos.x, startPos.y, startPos.z)) ||
-            (endPoly == INVALID_POLYREF && m_sourceUnit->GetTerrain()->IsSwimmable(endPos.x, endPos.y, endPos.z)))
-            m_type = m_sourceUnit->CanSwim() ? PathType(PATHFIND_NORMAL | PATHFIND_NOT_USING_PATH) : PATHFIND_NOPATH;
+        if ((startPoly == INVALID_POLYREF && srcTerrain()->IsSwimmable(startPos.x, startPos.y, startPos.z)) ||
+            (endPoly == INVALID_POLYREF && srcTerrain()->IsSwimmable(endPos.x, endPos.y, endPos.z)))
+            m_type = srcCanSwim() ? PathType(PATHFIND_NORMAL | PATHFIND_NOT_USING_PATH) : PATHFIND_NOPATH;
         else
-            m_type = (m_sourceUnit->GetTypeId() == TYPEID_UNIT && ((Creature*)m_sourceUnit)->CanFly()) ? PathType(PATHFIND_NORMAL | PATHFIND_NOT_USING_PATH | PATHFIND_FLYPATH) : PATHFIND_NOPATH;
+            m_type = srcIsFlyingCreature() ? PathType(PATHFIND_NORMAL | PATHFIND_NOT_USING_PATH | PATHFIND_FLYPATH) : PATHFIND_NOPATH;
         return;
     }
 
@@ -246,7 +357,7 @@ void PathInfo::BuildPolyPath(const Vector3 &startPos, const Vector3 &endPos)
             return;
         }
 
-        if (m_sourceUnit->CanFly())
+        if (srcCanFly())
         {
             BuildShortcut();
             m_type = PathType(PATHFIND_NORMAL | PATHFIND_NOT_USING_PATH);
@@ -260,7 +371,7 @@ void PathInfo::BuildPolyPath(const Vector3 &startPos, const Vector3 &endPos)
             setActualEndPosition(Vector3(endPoint[2], endPoint[0], endPoint[1]));
         }
 
-        if (!(m_sourceUnit->CanSwim() && m_sourceUnit->GetTerrain()->IsSwimmable(m_actualEndPosition.x, m_actualEndPosition.y, m_actualEndPosition.z)))
+        if (!(srcCanSwim() && srcTerrain()->IsSwimmable(m_actualEndPosition.x, m_actualEndPosition.y, m_actualEndPosition.z)))
             m_type = PATHFIND_INCOMPLETE;
     }
 
@@ -362,7 +473,7 @@ void PathInfo::BuildPolyPath(const Vector3 &startPos, const Vector3 &endPos)
             // this is probably an error state, but we'll leave it
             // and hopefully recover on the next Update
             // we still need to copy our preffix
-            sLog.outError("%u's Path Build failed: 0 length path r=0x%x", m_sourceUnit->GetGUIDLow(), dtResult);
+            sLog.outError("%u's Path Build failed: 0 length path r=0x%x", srcGuidLow(), dtResult);
         }
 
         //DEBUG_FILTER_LOG(LOG_FILTER_PATHFINDING, "++  m_polyLength=%u prefixPolyLength=%u suffixPolyLength=%u \n",m_polyLength, prefixPolyLength, suffixPolyLength);
@@ -394,7 +505,7 @@ void PathInfo::BuildPolyPath(const Vector3 &startPos, const Vector3 &endPos)
         if (!m_polyLength || dtStatusFailed(dtResult))
         {
             // only happens if we passed bad data to findPath(), or navmesh is messed up
-            sLog.outError("%u's Path Build failed: 0 length path. Result=0x%x", m_sourceUnit->GetGUIDLow(), dtResult);
+            sLog.outError("%u's Path Build failed: 0 length path. Result=0x%x", srcGuidLow(), dtResult);
             BuildShortcut();
             m_type = PATHFIND_NOPATH;
             return;
@@ -477,7 +588,7 @@ void PathInfo::BuildPointPath(const float *startPoint, const float *endPoint, fl
         }
 
         m_type |= PATHFIND_DEST_FORCED;
-        if (m_sourceUnit->CanFly())
+        if (srcCanFly())
             m_type |= PATHFIND_FLYPATH;
     }
 
@@ -496,7 +607,7 @@ void PathInfo::BuildShortcut()
     m_pathPoints[1] = getActualEndPosition();
 
     m_type = PATHFIND_SHORTCUT;
-    if (m_sourceUnit->CanFly())
+    if (srcCanFly())
         m_type |= PATHFIND_FLYPATH | PATHFIND_NORMAL;
 }
 
@@ -511,16 +622,16 @@ void PathInfo::BuildUnderwaterPath()
     m_pathPoints[0] = getStartPosition();
     m_pathPoints[1] = getActualEndPosition();
     GridMapLiquidData liquidData;
-    uint32 liquidStatus = m_sourceUnit->GetTerrain()->getLiquidStatus(getActualEndPosition().x, getActualEndPosition().y, getActualEndPosition().z, MAP_ALL_LIQUIDS, &liquidData);
+    uint32 liquidStatus = srcTerrain()->getLiquidStatus(getActualEndPosition().x, getActualEndPosition().y, getActualEndPosition().z, MAP_ALL_LIQUIDS, &liquidData);
     // No water here ...
     if (liquidStatus == LIQUID_MAP_NO_WATER)
     {
         m_type = PATHFIND_SHORTCUT;
-        if (m_sourceUnit->CanWalk())
+        if (srcCanWalk())
         {
             // Find real height
             m_type |= PATHFIND_NORMAL;
-            m_sourceUnit->UpdateGroundPositionZ(m_pathPoints[1].x, m_pathPoints[1].y, m_pathPoints[1].z);
+            srcGroundZ(m_pathPoints[1].x, m_pathPoints[1].y, m_pathPoints[1].z);
         }
         else
         {
@@ -532,7 +643,7 @@ void PathInfo::BuildUnderwaterPath()
     m_type = PATHFIND_BLANK;
     if (m_pathPoints[1].z > liquidData.level)
     {
-        if (!m_sourceUnit->CanFly())
+        if (!srcCanFly())
         {
             m_pathPoints[1].z = liquidData.level;
             if (m_pathPoints[1].z > (liquidData.level + 2))
@@ -549,12 +660,12 @@ void PathInfo::createFilter()
     unsigned short includeFlags = 0x0;
     unsigned short excludeFlags = 0x0;
 
-    if (m_sourceUnit->CanWalk())
+    if (srcCanWalk())
         includeFlags |= NAV_GROUND;          // walk
 
-    if (m_sourceUnit->CanSwim())
+    if (srcCanSwim())
     {
-        if (m_sourceUnit->GetTypeId() == TYPEID_PLAYER)
+        if (srcIsPlayer())
             includeFlags |= NAV_WATER;
         else // creatures don't take environmental damage
             includeFlags |= (NAV_WATER | NAV_MAGMA | NAV_SLIME);
@@ -821,7 +932,7 @@ dtStatus PathInfo::findSmoothPath(const float* startPos, const float* endPos,
         npolys = fixupShortcuts(polys, npolys, m_navMeshQuery);
 
         if (dtStatusFailed(m_navMeshQuery->getPolyHeight(polys[0], result, &result[1])))
-            DEBUG_LOG("Cannot find height at position X: %f Y: %f Z: %f for %s", result[2], result[0], result[1], m_sourceUnit->GetName());
+            DEBUG_LOG("Cannot find height at position X: %f Y: %f Z: %f for %s", result[2], result[0], result[1], srcName());
 
         result[1] += 0.5f;
         dtVcopy(iterPos, result);
@@ -919,8 +1030,10 @@ dtStatus PathInfo::findSmoothPath(const float* startPos, const float* endPos,
 bool PathInfo::UpdateForCaster(Unit* pTarget, float castRange)
 {
     // If already in range and LOS
-    if (pTarget->IsWithinDist3d(m_sourceUnit->GetPositionX(), m_sourceUnit->GetPositionY(), m_sourceUnit->GetPositionZ(), castRange) &&
-            pTarget->IsWithinLOS(m_sourceUnit->GetPositionX(), m_sourceUnit->GetPositionY(), m_sourceUnit->GetPositionZ()))
+    float srcX, srcY, srcZ;
+    srcPosition(srcX, srcY, srcZ);
+    if (pTarget->IsWithinDist3d(srcX, srcY, srcZ, castRange) &&
+            pTarget->IsWithinLOS(srcX, srcY, srcZ))
     {
         clear();
         m_type = PathType(PATHFIND_SHORTCUT | PATHFIND_NORMAL | PATHFIND_CASTER);
@@ -964,7 +1077,9 @@ bool PathInfo::UpdateForCaster(Unit* pTarget, float castRange)
 bool PathInfo::UpdateForMelee(Unit* pTarget, float meleeReach)
 {
     // Si deja en ligne de vision, et a distance, c'est bon.
-    if (pTarget->IsWithinDist3d(m_sourceUnit->GetPositionX(), m_sourceUnit->GetPositionY(), m_sourceUnit->GetPositionZ(), meleeReach))
+    float srcX, srcY, srcZ;
+    srcPosition(srcX, srcY, srcZ);
+    if (pTarget->IsWithinDist3d(srcX, srcY, srcZ, meleeReach))
     {
         clear();
         m_type = PathType(PATHFIND_SHORTCUT | PATHFIND_NORMAL | PATHFIND_CASTER);
@@ -1000,7 +1115,7 @@ void PathInfo::CutPathWithDynamicLoS()
     Vector3 out;
     // We have always keep at least 2 points (else, there is no mvt !)
     for (uint32 i = 1; i <= maxIndex; ++i)
-        if (m_sourceUnit->GetMap()->GetDynamicObjectHitPos(m_pathPoints[i - 1], m_pathPoints[i], out, -0.1f))
+        if (srcDynamicHitPos(m_pathPoints[i - 1], m_pathPoints[i], out))
         {
             m_pathPoints[i] = out;
             m_pathPoints.resize(i + 1);

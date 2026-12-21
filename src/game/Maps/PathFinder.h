@@ -30,8 +30,35 @@ using Movement::Vector3;
 using Movement::PointsArray;
 
 class Unit;
+class Map;
+class TerrainInfo;
 class Transport;
 struct GridMapLiquidData;
+
+// A mover's facts, copied on the mover's own thread, so a path can be built later
+// without reading the Unit (TortoiseBots move-plan step 2). A PathInfo built from
+// one answers like one built from the Unit at the moment From() ran. No transport:
+// a mover on a transport keeps using PathInfo(Unit const*). map must not be null.
+struct PathSource
+{
+    Map const* map = nullptr;
+    TerrainInfo const* terrain = nullptr;
+    uint32 mapId = 0;
+    uint32 zoneId = 0;
+    uint32 areaId = 0;
+    uint32 guidLow = 0;
+    float x = 0.f, y = 0.f, z = 0.f;           // GetSafePosition, no transport
+    float boundingRadius = 0.f;
+    bool canWalk = false;
+    bool canSwim = false;
+    bool canFly = false;
+    bool isPlayer = false;
+    bool isFlyingCreature = false;             // TYPEID_UNIT and Creature::CanFly
+    bool ignorePathfinding = false;            // UNIT_STAT_IGNORE_PATHFINDING
+
+    // Owner's thread only. map stays null when the unit has no map.
+    static PathSource From(Unit const* unit);
+};
 
 // 64*6.0f=384y  number_of_points*interval = max_path_len
 // this is way more than actual evade range
@@ -60,6 +87,7 @@ class PathInfo
 {
     public:
         PathInfo(Unit const* owner);
+        explicit PathInfo(PathSource const& source); // source.map must not be null
         ~PathInfo();
 
         // return value : true if new path was calculated
@@ -109,7 +137,8 @@ class PathInfo
         Vector3        m_endPosition;      // {x, y, z} of the destination
         Vector3        m_actualEndPosition;  // {x, y, z} of the closest possible point to given destination
         Transport*     m_transport;
-        const Unit* const       m_sourceUnit;       // the unit that is moving
+        const Unit* const       m_sourceUnit;       // the unit that is moving; null when built from a PathSource
+        PathSource const        m_source;           // the mover's facts when m_sourceUnit is null
         const dtNavMesh*        m_navMesh;          // the nav mesh
         const dtNavMeshQuery*   m_navMeshQuery;     // the nav mesh query used to find the path
         uint32          m_targetAllowedFlags;
@@ -139,6 +168,25 @@ class PathInfo
 
         void createFilter();
         void updateFilter();
+
+        // The mover's facts: the live Unit, or the PathSource copy.
+        uint32 srcMapId() const;
+        bool srcCanWalk() const;
+        bool srcCanSwim() const;
+        bool srcCanFly() const;
+        bool srcIsPlayer() const;
+        bool srcIsFlyingCreature() const;
+        bool srcIgnorePathfinding() const;
+        float srcBoundingRadius() const;
+        uint32 srcGuidLow() const;
+        char const* srcName() const;
+        TerrainInfo const* srcTerrain() const;
+        void srcZoneAndArea(uint32& zoneId, uint32& areaId) const;
+        void srcSafePosition(float& x, float& y, float& z) const;
+        void srcPosition(float& x, float& y, float& z) const;
+        void srcGroundZ(float x, float y, float& z) const;
+        bool srcFindCollisionModel(float x1, float y1, float z1, float x2, float y2, float z2) const;
+        bool srcDynamicHitPos(Vector3 const& start, Vector3 const& end, Vector3& out) const;
 
         // smooth path functions
         static uint32 fixupCorridor(dtPolyRef* path, uint32 const npath, uint32 const maxPath, dtPolyRef const* visited, uint32 const nvisited);
