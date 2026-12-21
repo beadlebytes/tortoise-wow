@@ -135,6 +135,11 @@ volatile bool World::m_stopEvent = false;
 uint8 World::m_ExitCode = SHUTDOWN_EXIT_CODE;
 volatile uint32 World::m_worldLoopCounter = 0;
 
+// COREPROF slow line (Diag.CoreProfile.SlowTickMs, see World::Update): set in LoadConfigSettings, so a
+// `.reload config` changes it. MapManager.cpp reads it to time each map's update.
+std::atomic<uint32> g_coreProfSlowTickMs{0};
+std::string CoreProfileLastMapTimes(uint32 worldTick);   // MapManager.cpp
+
 float World::m_MaxVisibleDistanceOnContinents = DEFAULT_VISIBILITY_DISTANCE;
 float World::m_MaxVisibleDistanceInInstances = DEFAULT_VISIBILITY_INSTANCE;
 float World::m_MaxVisibleDistanceInBG = DEFAULT_VISIBILITY_BG;
@@ -924,6 +929,13 @@ void World::LoadConfigSettings(bool reload)
             sLog.outError("World settings reload fail: can't read module settings for %s.", sConfig.GetFilename().c_str());
             return;
         }
+    }
+
+    // Read after the reload above, so `.reload config` turns the COREPROF slow line on, off or to a new floor.
+    {
+        uint32 const slowMs = uint32(std::max(0, sConfig.GetIntDefault("Diag.CoreProfile.SlowTickMs", 0)));
+        if (g_coreProfSlowTickMs.exchange(slowMs) != slowMs || (slowMs && !reload))
+            sLog.outString("COREPROF slow line (Diag.CoreProfile.SlowTickMs): %u ms%s", slowMs, slowMs ? "" : " (off)");
     }
 
     ///- Read the version of the configuration file and warn the user in case of emptiness or mismatch
@@ -2670,6 +2682,13 @@ void TotalMoneyCallback(QueryResult* result, uint32 money)
 // "scripts" is the world scripts' OnUpdate, where a bot module does its work;
 // it runs after everything else on the world thread, so the parts add up to
 // the tick.
+//
+// Diag.CoreProfile.SlowTickMs > 0 (independent of IntervalSec) also writes one
+// "COREPROF slow tick=<n>" line per world tick whose World::Update took at
+// least that many ms: the same parts for that one tick in ms, then each
+// continent's map update time (maps=<id>:<ms>) and the slowest instance
+// (instMax=<map>/<instance>:<ms>). tick= is World::m_worldLoopCounter, the
+// number the bot module's "BOTPERF slow tick=" line carries for the same tick.
 namespace
 {
     uint32 CoreProfileIntervalMs()
@@ -2714,14 +2733,20 @@ void World::Update(uint32 diff)
     RaceProbeTick();
 
     bool const diagProf = CoreProfileIntervalMs() != 0;
+    uint32 const diagSlowMs = g_coreProfSlowTickMs.load(std::memory_order_relaxed);
+    bool const diagTime = diagProf || diagSlowMs != 0;
+    uint64 diagTickUs[WorldProfile::SECTIONS] = {};   // this tick only, for the slow line
     auto const diagProfStart = std::chrono::steady_clock::now();
     auto diagProfLast = diagProfStart;
     auto diagProfMark = [&](int section)
     {
-        if (!diagProf)
+        if (!diagTime)
             return;
         auto const now = std::chrono::steady_clock::now();
-        g_worldProfile.us[section] += uint64(std::chrono::duration_cast<std::chrono::microseconds>(now - diagProfLast).count());
+        uint64 const us = uint64(std::chrono::duration_cast<std::chrono::microseconds>(now - diagProfLast).count());
+        diagTickUs[section] += us;
+        if (diagProf)
+            g_worldProfile.us[section] += us;
         diagProfLast = now;
     };
 
@@ -2995,9 +3020,27 @@ void World::Update(uint32 diff)
         script->OnUpdate(diff);
     });
 
+    if (diagTime)
+        diagProfMark(WorldProfile::SCRIPTS);
+
+    if (diagSlowMs != 0)
+    {
+        uint64 const tickUs = uint64(std::chrono::duration_cast<std::chrono::microseconds>(diagProfLast - diagProfStart).count());
+        if (tickUs >= uint64(diagSlowMs) * 1000)
+        {
+            uint32 const tick = m_worldLoopCounter;
+            std::string const maps = CoreProfileLastMapTimes(tick);
+            sLog.out(LOG_PERFORMANCE, "COREPROF slow tick=%u total=%.1f pre=%.1f sessions=%.1f asyncstart=%.1f transports=%.1f mapsys=%.1f managers=%.1f asyncwait=%.1f results=%.1f misc=%.1f scripts=%.1f diff=%u nSessions=%u %s",
+                tick, tickUs / 1000.0,
+                diagTickUs[WorldProfile::PRE] / 1000.0, diagTickUs[WorldProfile::SESSIONS] / 1000.0, diagTickUs[WorldProfile::ASYNCSTART] / 1000.0,
+                diagTickUs[WorldProfile::TRANSPORTS] / 1000.0, diagTickUs[WorldProfile::MAPSYS] / 1000.0, diagTickUs[WorldProfile::MANAGERS] / 1000.0,
+                diagTickUs[WorldProfile::ASYNCWAIT] / 1000.0, diagTickUs[WorldProfile::RESULTS] / 1000.0, diagTickUs[WorldProfile::MISC] / 1000.0,
+                diagTickUs[WorldProfile::SCRIPTS] / 1000.0, diff, uint32(m_sessions.size()), maps.c_str());
+        }
+    }
+
     if (diagProf)
     {
-        diagProfMark(WorldProfile::SCRIPTS);
         WorldProfile& prof = g_worldProfile;
         uint32 const us = uint32(std::chrono::duration_cast<std::chrono::microseconds>(diagProfLast - diagProfStart).count());
         prof.totalUs += us;

@@ -362,6 +362,82 @@ namespace
         static uint32 const ms = uint32(std::max(0, sConfig.GetIntDefault("Diag.CoreProfile.IntervalSec", 0))) * 1000;
         return ms;
     }
+
+    // COREPROF slow line (Diag.CoreProfile.SlowTickMs, World::Update prints it): each updated map's DoUpdate time in
+    // the last map update. The world thread lays the slots out before any updater starts and reads them after every
+    // updater finished (the pool futures order both); an updater writes only its own slot, and an instance map's
+    // updater runs again only after the previous pass was waited for.
+    struct MapTickSlot
+    {
+        uint32 mapId;
+        uint32 instanceId;
+        bool instance;
+        uint64 us;
+    };
+
+    std::vector<MapTickSlot> g_mapTickSlots;
+    uint32 g_mapTickWorldLoop = 0;   // World::m_worldLoopCounter of the tick the slots belong to
+    uint32 g_mapTickPasses = 0;      // instance passes in that map update
+
+    void TimedDoUpdate(Map* map, uint32 mapsDiff, bool timed, std::size_t slot)
+    {
+        if (!timed)
+        {
+            map->DoUpdate(mapsDiff);
+            return;
+        }
+        std::chrono::steady_clock::time_point const start = std::chrono::steady_clock::now();
+        map->DoUpdate(mapsDiff);
+        g_mapTickSlots[slot].us += uint64(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
+    }
+}
+
+extern std::atomic<uint32> g_coreProfSlowTickMs;   // World.cpp
+
+// "maps=<id>:<ms>,... inst=<n> instSum=<ms> instMax=<map>/<instance>:<ms> passes=<n>" for the COREPROF slow line of
+// world tick worldTick, or "maps=none" when that tick ran no map update (the map update interval had not passed).
+// World thread only.
+std::string CoreProfileLastMapTimes(uint32 worldTick)
+{
+    if (g_mapTickWorldLoop != worldTick)
+        return "maps=none";
+    std::vector<MapTickSlot const*> continents;
+    MapTickSlot const* instMax = nullptr;
+    uint64 instSumUs = 0;
+    uint32 instances = 0;
+    for (MapTickSlot const& slot : g_mapTickSlots)
+    {
+        if (!slot.instance)
+        {
+            continents.push_back(&slot);
+            continue;
+        }
+        ++instances;
+        instSumUs += slot.us;
+        if (!instMax || slot.us > instMax->us)
+            instMax = &slot;
+    }
+    std::sort(continents.begin(), continents.end(), [](MapTickSlot const* a, MapTickSlot const* b) { return a->us > b->us; });
+    std::string out = "maps=";
+    char buf[96];
+    std::size_t const shown = std::min<std::size_t>(continents.size(), 6);
+    for (std::size_t i = 0; i < shown; ++i)
+    {
+        snprintf(buf, sizeof(buf), "%s%u:%.1f", i ? "," : "", continents[i]->mapId, continents[i]->us / 1000.0);
+        out += buf;
+    }
+    if (!shown)
+        out += "-";
+    snprintf(buf, sizeof(buf), " inst=%u instSum=%.1f", instances, instSumUs / 1000.0);
+    out += buf;
+    if (instMax)
+        snprintf(buf, sizeof(buf), " instMax=%u/%u:%.1f", instMax->mapId, instMax->instanceId, instMax->us / 1000.0);
+    else
+        snprintf(buf, sizeof(buf), " instMax=-");
+    out += buf;
+    snprintf(buf, sizeof(buf), " passes=%u", g_mapTickPasses);
+    out += buf;
+    return out;
 }
 
 void MapManager::Update(uint32 diff)
@@ -399,6 +475,14 @@ void MapManager::Update(uint32 diff)
     std::vector<std::function<void()>> continentsUpdaters;
     std::vector<std::function<void()>> instancesUpdaters;
 
+    bool const slowProf = g_coreProfSlowTickMs.load(std::memory_order_relaxed) != 0;
+    if (slowProf)
+    {
+        g_mapTickSlots.clear();
+        g_mapTickWorldLoop = World::m_worldLoopCounter;
+        g_mapTickPasses = 0;
+    }
+
     for (MapMapType::iterator iter = i_maps.begin(); iter != i_maps.end(); ++iter)
     {
         // If this map has been empty for too long, we no longer update it.
@@ -407,21 +491,24 @@ void MapManager::Update(uint32 diff)
 
         iter->second->UpdateSync(mapsDiff);
         iter->second->MarkNotUpdated();
+        std::size_t const slot = g_mapTickSlots.size();
+        if (slowProf)
+            g_mapTickSlots.push_back({ iter->second->GetId(), iter->second->GetInstanceId(), iter->second->Instanceable(), 0 });
         if (iter->second->Instanceable())
         {
             if (m_threads->status() == ThreadPool::Status::READY)
-                instancesUpdaters.emplace_back([iter,mapsDiff](){
-                    iter->second->DoUpdate(mapsDiff);
+                instancesUpdaters.emplace_back([iter,mapsDiff,slowProf,slot](){
+                    TimedDoUpdate(iter->second, mapsDiff, slowProf, slot);
                 });
             else
-                iter->second->DoUpdate(mapsDiff);
+                TimedDoUpdate(iter->second, mapsDiff, slowProf, slot);
         }
         else // One threat per continent part
         {
-            continentsUpdaters.emplace_back([iter,mapsDiff](){
+            continentsUpdaters.emplace_back([iter,mapsDiff,slowProf,slot](){
                 Map *m = iter->second;
                 if (!m->IsUpdateFinished() || !sMapMgr.IsContinentUpdateFinished())
-                    m->DoUpdate(mapsDiff);
+                    TimedDoUpdate(m, mapsDiff, slowProf, slot);
             });
             continentsIdx++;
         }
@@ -446,6 +533,8 @@ void MapManager::Update(uint32 diff)
         start = std::chrono::high_resolution_clock::now();
         if (diagProf)
             ++g_mapMgrProfile.instancePasses;
+        if (slowProf)
+            ++g_mapTickPasses;
         std::future<void> f = m_threads->processWorkload(instancesUpdaters,
                                                          ThreadPool::Callable());
 

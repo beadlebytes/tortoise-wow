@@ -2267,3 +2267,16 @@ SOAP.Port = 7878
 # Diag.RaceProbe = 0
 # Diag.RaceProbe.SpinUs = 0
 # Diag.RaceProbe.IntervalSec = 30
+
+###################################################################################################################
+# COREPROF SLOW LINE (diag, World::Update)
+#
+#    Diag.CoreProfile.SlowTickMs
+#        > 0 writes one "COREPROF slow tick=<n> total= pre= sessions= ... scripts= maps=<id>:<ms>,... instMax=" line
+#        to perf.log for every world tick that took at least this many ms: the parts of that one tick and each
+#        continent's map update. tick= matches the bot module's "BOTPERF slow tick=" line. Works without
+#        Diag.CoreProfile.IntervalSec; `.reload config` changes it.
+#        Default: 0 (off)
+###################################################################################################################
+
+# Diag.CoreProfile.SlowTickMs = 0
