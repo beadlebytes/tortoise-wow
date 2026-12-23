@@ -765,7 +765,7 @@ void SetPlayerCellSleep(uint32 guidLow, bool asleep)
 // creatures it fights stand within aggro range, so their cells stay updated; a hostile outside every updated cell (a
 // fleeing or far-pulled creature) stands still until someone comes near, and is logged when that lasts 120 s. The
 // real players' spots are taken on the map's own thread before each continent cell pass (PrepareCombatReach); the
-// module sets the test anchor once (SetCellAnchorSpot). Each continent's state is touched only by its own thread.
+// module sets the test anchors (SetCellAnchorSpot). Each continent's state is touched only by its own thread.
 namespace
 {
 float HeadlessCombatReach()
@@ -802,12 +802,23 @@ struct CombatReachState
 };
 CombatReachState g_combatReach[2];
 
-// The module's TestAnchorHop moves the anchor every N minutes (world thread) while the map threads read it: each
-// field is atomic. A pass that reads x from one spot and y from the other decides one reach for one pass.
-std::atomic<bool> g_cellAnchorOn{false};
-std::atomic<uint32> g_cellAnchorMap{0};
-std::atomic<float> g_cellAnchorX{0.0f};
-std::atomic<float> g_cellAnchorY{0.0f};
+// The module's test anchors, by index: TestAnchor is index 0, TestAnchorList fills up to 8. TestAnchorHop and
+// TestAnchorListHop move a spot (world thread) while the map threads read it: each field is atomic. A pass that reads
+// x from one spot and y from the other decides one reach for one pass. An index never set is off.
+struct CellAnchor
+{
+    std::atomic<bool> on{false};
+    std::atomic<uint32> map{0};
+    std::atomic<float> x{0.0f};
+    std::atomic<float> y{0.0f};
+
+    bool OnMap(uint32 mapId) const
+    {
+        return on.load(std::memory_order_acquire) && map.load(std::memory_order_relaxed) == mapId;
+    }
+};
+constexpr uint32 CELL_ANCHOR_MAX = 8;
+CellAnchor g_cellAnchors[CELL_ANCHOR_MAX];
 
 bool ViewerNear(CombatReachState const& st, WorldObject const* bot)
 {
@@ -840,8 +851,9 @@ void PrepareCombatReach(Map const* map, PlayerRefs& players)
         if (session && !session->IsHeadless())
             st.viewers.emplace_back(player->GetPositionX(), player->GetPositionY());
     }
-    if (g_cellAnchorOn.load(std::memory_order_acquire) && g_cellAnchorMap.load(std::memory_order_relaxed) == map->GetId())
-        st.viewers.emplace_back(g_cellAnchorX.load(std::memory_order_relaxed), g_cellAnchorY.load(std::memory_order_relaxed));
+    for (CellAnchor const& anchor : g_cellAnchors)
+        if (anchor.OnMap(map->GetId()))
+            st.viewers.emplace_back(anchor.x.load(std::memory_order_relaxed), anchor.y.load(std::memory_order_relaxed));
 }
 
 // The map's own thread, right after the async cell pass marked its cells (before any band runs): once a second, the
@@ -913,14 +925,18 @@ void CheckCombatReach(Map* map)
 }
 } // namespace
 
-// Module (BotManager.cpp, AiPlayerbot.TestAnchor): the test anchor counts as a real player for K-5. Set when the
-// anchor is read, and again at each TestAnchorHop (world thread).
-void SetCellAnchorSpot(uint32 mapId, float x, float y)
+// Module (BotManager.cpp, AiPlayerbot.TestAnchor and TestAnchorList): each test anchor counts as a real player for K-5
+// and K-6. Set when the anchors are read, and again when one hops (world thread). The module declares it itself, so
+// the core and the module must agree on the signature (a mismatch fails at link).
+void SetCellAnchorSpot(uint32 index, uint32 mapId, float x, float y)
 {
-    g_cellAnchorMap.store(mapId, std::memory_order_relaxed);
-    g_cellAnchorX.store(x, std::memory_order_relaxed);
-    g_cellAnchorY.store(y, std::memory_order_relaxed);
-    g_cellAnchorOn.store(true, std::memory_order_release);
+    if (index >= CELL_ANCHOR_MAX)
+        return;
+    CellAnchor& anchor = g_cellAnchors[index];
+    anchor.map.store(mapId, std::memory_order_relaxed);
+    anchor.x.store(x, std::memory_order_relaxed);
+    anchor.y.store(y, std::memory_order_relaxed);
+    anchor.on.store(true, std::memory_order_release);
 }
 
 // K-7 (planner 2026-12-19; mangosd.conf MapUpdate.PetFollowsOwnerReach, default 0 = off, re-read every 10 s): every
@@ -1922,16 +1938,19 @@ void MarkCellsBySource(Map* map, CellSourceProfile* prof, FarCellState* farState
     }
 }
 
-// K-6: the cells within the visibility distance of the test anchor keep the full rate (it marks nothing itself).
+// K-6: the cells within the visibility distance of a test anchor keep the full rate (it marks nothing itself).
 void MarkAnchorFull(Map const* map, FarCellState& farState)
 {
-    if (!g_cellAnchorOn.load(std::memory_order_acquire) || g_cellAnchorMap.load(std::memory_order_relaxed) != map->GetId())
-        return;
-    CellArea area = Cell::CalculateCellArea(g_cellAnchorX.load(std::memory_order_relaxed),
-        g_cellAnchorY.load(std::memory_order_relaxed), World::GetMaxVisibleDistanceOnContinents());
-    for (uint32 x = area.low_bound.x_coord; x <= area.high_bound.x_coord; ++x)
-        for (uint32 y = area.low_bound.y_coord; y <= area.high_bound.y_coord; ++y)
-            farState.full.set((y * TOTAL_NUMBER_OF_CELLS_PER_MAP) + x);
+    for (CellAnchor const& anchor : g_cellAnchors)
+    {
+        if (!anchor.OnMap(map->GetId()))
+            continue;
+        CellArea area = Cell::CalculateCellArea(anchor.x.load(std::memory_order_relaxed),
+            anchor.y.load(std::memory_order_relaxed), World::GetMaxVisibleDistanceOnContinents());
+        for (uint32 x = area.low_bound.x_coord; x <= area.high_bound.x_coord; ++x)
+            for (uint32 y = area.low_bound.y_coord; y <= area.high_bound.y_coord; ++y)
+                farState.full.set((y * TOTAL_NUMBER_OF_CELLS_PER_MAP) + x);
+    }
 }
 
 // A band slot's object counts, after its callback (any thread).
