@@ -2505,8 +2505,8 @@ void Map::DoUpdate(uint32 maxDiff)
 //   only). All 0 when nothing moved.
 // "COREPROF player saves" (map 0's window, all maps): Player::SaveToDB on the calling thread: building the statements,
 //   the pet's save and queueing them, not the database workers. "0 saves" = nobody was saved in that window.
-// Cost: about 17 ns per clock read (measured on Jeff's PC), once per updated cell that is not empty, once per non-empty object list, three
-// times per relocated unit and twice per save. With the interval at 0 none of it is timed.
+// Cost: about 17 ns per clock read (measured 2026-12-24), once per updated cell that is not empty, once per non-empty
+// object list, three times per relocated unit and twice per save. With the interval at 0 none of it is timed.
 extern std::atomic<uint64> g_objupdValuesSkipped;
 extern std::atomic<uint64> g_objupdValuesBuilt;
 extern std::atomic<uint64> g_visCreateSkipped;
