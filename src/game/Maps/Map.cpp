@@ -743,6 +743,10 @@ extern std::atomic<uint64> g_whisperLoads;
 extern std::atomic<uint64> g_whisperLoadUs;
 extern std::atomic<uint64> g_whisperLoadMaxUs;
 extern std::atomic<uint64> g_whisperHeadlessSkipped;
+// Player.cpp: Player::SaveToDB's count and time, counted only while Diag.CoreProfile.IntervalSec is set.
+extern std::atomic<uint64> g_playerSaves;
+extern std::atomic<uint64> g_playerSaveUs;
+extern std::atomic<uint64> g_playerSaveMaxUs;
 
 // Own-cell passes (a sleeper's reach 0), all maps; the COREPROF window prints and clears it.
 std::atomic<uint64> g_cellSleepPasses{0};
@@ -1496,6 +1500,117 @@ struct CellThreadPhaseScope
     ~CellThreadPhaseScope() { t_inCellThreadPhase = false; }
 };
 
+// Cell parts (TEMPORARY, coordinator 2026-12-24; question: how much of `cells` is mobs, pets, game objects or overhead):
+// what one band slot spent per kind of object. Each slot fills its own and the map's thread reads it after the wait.
+// Nanoseconds, because a batch often takes less than 1 us and rounding each one down would lose time.
+struct CellKindTimes
+{
+    enum Kind : uint8 { CREATURES, PETS, GAMEOBJECTS, DYNAMIC, SCAN, KINDS }; // SCAN: grid walk, far-cell check, K-4 count
+    uint64 ns[KINDS] = {};
+    uint64 count[SCAN] = {};
+
+    uint64 Total() const
+    {
+        uint64 all = 0;
+        for (uint64 part : ns)
+            all += part;
+        return all;
+    }
+
+    void Add(CellKindTimes const& other)
+    {
+        for (uint32 k = 0; k < KINDS; ++k)
+            ns[k] += other.ns[k];
+        for (uint32 k = 0; k < SCAN; ++k)
+            count[k] += other.count[k];
+    }
+};
+
+uint64 NsSince(std::chrono::steady_clock::time_point& last)
+{
+    auto const now = std::chrono::steady_clock::now();
+    uint64 const ns = uint64(std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count());
+    last = now;
+    return ns;
+}
+
+// MaNGOS::ObjectUpdater with the time kept per kind; same objects, same order. The clock is read once per updated cell
+// that holds something, once per non-empty list, and once more where a list changes between pets and other creatures.
+struct TimedObjectUpdater
+{
+    explicit TimedObjectUpdater(uint32 now) : i_now(now) {}
+
+    void NewCell(uint32 diff)
+    {
+        i_timeDiff = diff;
+        m_inCell = false;
+    }
+
+    template<class T> void Visit(GridRefManager<T>&) {} // players, corpses, cameras: ObjectUpdater skips them too
+    void Visit(CreatureMapType& m)
+    {
+        if (m.isEmpty())
+            return;
+        Begin();
+        std::vector<Creature*> creaturesToUpdate;
+        for (auto const& iter : m)
+            creaturesToUpdate.push_back(iter.getSource());
+
+        CellKindTimes::Kind kind = KindOf(creaturesToUpdate.front());
+        for (Creature* creature : creaturesToUpdate)
+        {
+            CellKindTimes::Kind const next = KindOf(creature);
+            if (next != kind)
+            {
+                times.ns[kind] += NsSince(last);
+                kind = next;
+            }
+            ++times.count[kind];
+            WorldObject::UpdateHelper helper(creature);
+            helper.UpdateRealTime(i_now, i_timeDiff);
+        }
+        times.ns[kind] += NsSince(last);
+    }
+    void Visit(GameObjectMapType& m) { UpdateList(m, CellKindTimes::GAMEOBJECTS); }
+    void Visit(DynamicObjectMapType& m) { UpdateList(m, CellKindTimes::DYNAMIC); }
+
+    CellKindTimes times;
+    std::chrono::steady_clock::time_point last; // the callback starts it, only when timed
+
+private:
+    static CellKindTimes::Kind KindOf(Creature const* creature)
+    {
+        return creature->IsPet() ? CellKindTimes::PETS : CellKindTimes::CREATURES;
+    }
+
+    // The time since the last batch was the walk to this cell; between two lists of one cell there is nothing to charge.
+    void Begin()
+    {
+        if (m_inCell)
+            return;
+        m_inCell = true;
+        times.ns[CellKindTimes::SCAN] += NsSince(last);
+    }
+
+    template<class T> void UpdateList(GridRefManager<T>& m, CellKindTimes::Kind kind)
+    {
+        if (m.isEmpty())
+            return;
+        Begin();
+        times.count[kind] += m.getSize();
+        MaNGOS::ObjectUpdater updater(i_timeDiff, i_now);
+        updater.Visit(m);
+        times.ns[kind] += NsSince(last);
+    }
+
+    uint32 i_timeDiff = 0;
+    uint32 i_now;
+    bool m_inCell = false;
+};
+
+// Where the band slot about to run puts its times; null = not timed. Consumed by the callback, as t_countCellObjects is.
+thread_local CellKindTimes* t_cellKindOut = nullptr;
+
 bool DeferPoolsEnabled()
 {
     static bool const enabled = sConfig.GetBoolDefault("MapUpdate.Continents.MTCells.DeferPools", false);
@@ -1583,6 +1698,13 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
     // K-4: the flag is consumed here, so a pool thread never carries it into another map's cell update.
     bool const countObjects = t_countCellObjects;
     t_countCellObjects = false;
+    CellKindTimes* const kindOut = t_cellKindOut;
+    t_cellKindOut = nullptr;
+    TimedObjectUpdater timedUpdater(now);
+    if (kindOut)
+        timedUpdater.last = std::chrono::steady_clock::now();
+    TypeContainerVisitor<TimedObjectUpdater, GridTypeMapContainer  > timed_grid_update(timedUpdater);
+    TypeContainerVisitor<TimedObjectUpdater, WorldTypeMapContainer > timed_world_update(timedUpdater);
     // K-6: read-only during the bands, except lastMs (each cell is visited by one slot per pass).
     FarCellState* const farState = GetId() < 2 && g_farCells[GetId()].On() ? &g_farCells[GetId()] : nullptr;
     uint64 farCells = 0, farTurn = 0, farForced = 0, farClamped = 0;
@@ -1651,7 +1773,13 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
                 Visit(cell, grid_object_count);
                 Visit(cell, world_object_count);
             }
-            if (cellDiff == diff)
+            if (kindOut)
+            {
+                timedUpdater.NewCell(cellDiff);
+                Visit(cell, timed_grid_update);
+                Visit(cell, timed_world_update);
+            }
+            else if (cellDiff == diff)
             {
                 Visit(cell, grid_object_update);
                 Visit(cell, world_object_update);
@@ -1677,6 +1805,11 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
         farState->combatForced.fetch_add(combatForced, std::memory_order_relaxed);
         farState->combatPaced.fetch_add(combatPaced, std::memory_order_relaxed);
     }
+    if (kindOut)
+    {
+        timedUpdater.times.ns[CellKindTimes::SCAN] += NsSince(timedUpdater.last);
+        *kindOut = timedUpdater.times;
+    }
 }
 
 // K-3 measure (planner 2026-12-19): how busy each MTCells band slot is, per step, on the two continents. Filled only
@@ -1695,6 +1828,25 @@ struct CellBandBusy
     uint32 slots = 0;   // the last step's slot count (threads + the map's own)
 };
 CellBandBusy g_cellBandBusy[2];
+
+// Cell parts: where the `cells` section goes, on the two continents, while Diag.CoreProfile.IntervalSec is set. Wall
+// times are the map's own thread; allSlots adds up every band slot (thread time, more than the wall when they overlap);
+// busiest is the slot each step waited for. Every pass counts, K-4's sampled ones too (their counting is in SCAN).
+// Touched only by the map's own thread; printed and cleared with the COREPROF window.
+struct CellParts
+{
+    uint64 markNs = 0;    // wall: clearing and marking cells, the reach and far-cell preparation
+    uint64 bandsNs = 0;   // wall: both steps, from handing out the work to the last slot's end
+    uint64 afterNs = 0;   // wall: the far-cell counters, pool changes the bands put off
+    uint64 motionNs = 0;  // wall: the motion phase
+    uint64 synchNs = 0;   // wall: passes on the one-thread path (MTCells off), not split by kind
+    uint64 passes = 0;
+    uint64 synchPasses = 0;
+    uint64 motionUnits = 0;
+    CellKindTimes allSlots;
+    CellKindTimes busiest;
+};
+CellParts g_cellParts[2];
 
 // K-4 measure (planner 2026-12-19): on the two continents, while Diag.CoreProfile.IntervalSec is set, one cell pass in
 // kCellSourceSampleEvery splits the marked cells by what marked them (a cell can be marked by several kinds: "any" =
@@ -1969,10 +2121,13 @@ void FlushCellObjects(CellSourceProfile* prof)
 
 inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
 {
+    bool const bandProf = GetId() < 2 && CoreProfileIntervalMs() != 0;
+    std::chrono::steady_clock::time_point partLast;
+    if (bandProf)
+        partLast = std::chrono::steady_clock::now();
     resetMarkedCells();
     PrepareCombatReach(this, m_mapRefManager);
 
-    bool const bandProf = GetId() < 2 && CoreProfileIntervalMs() != 0;
     // K-4: a sampled pass marks the same cells and records which kinds marked them.
     CellSourceProfile* const srcProf =
         bandProf && ++g_cellSource[GetId()].passCounter % kCellSourceSampleEvery == 0 ? &g_cellSource[GetId()] : nullptr;
@@ -2027,6 +2182,9 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
 
     const int nthreads = m_cellThreads->size();
     std::vector<uint32> busyUs;
+    std::vector<CellKindTimes> kindTimes;
+    if (bandProf)
+        g_cellParts[GetId()].markNs += NsSince(partLast);
     for (int step = 0; step < 2; step++)
     {
         if (!bandProf)
@@ -2045,10 +2203,13 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
         // K-3: the same work, each slot timed.
         busyUs.assign(nthreads + 1, 0);
         uint32* const busy = busyUs.data();
+        kindTimes.assign(nthreads + 1, CellKindTimes());
+        CellKindTimes* const kinds = kindTimes.data();
         for (int i = 0; i < nthreads; ++i)
-            m_cellThreads << [this, diff, now, i, nthreads, step, busy, srcProf](){
+            m_cellThreads << [this, diff, now, i, nthreads, step, busy, kinds, srcProf](){
                 auto const start = std::chrono::steady_clock::now();
                 t_countCellObjects = srcProf != nullptr;
+                t_cellKindOut = &kinds[i];
                 UpdateActiveCellsCallback(diff, now, i, nthreads+1, step);
                 busy[i] = uint32(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
                 FlushCellObjects(srcProf);
@@ -2056,11 +2217,24 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
         std::future<void> job = m_cellThreads->processWorkload();
         auto const start = std::chrono::steady_clock::now();
         t_countCellObjects = srcProf != nullptr;
+        t_cellKindOut = &kinds[nthreads];
         UpdateActiveCellsCallback(diff, now, nthreads, nthreads+1, step);
         busy[nthreads] = uint32(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
         FlushCellObjects(srcProf);
         if (job.valid())
             job.wait();
+
+        CellParts& parts = g_cellParts[GetId()];
+        CellKindTimes const* busiest = &kindTimes.front();
+        for (CellKindTimes const& slot : kindTimes)
+        {
+            parts.allSlots.Add(slot);
+            if (slot.Total() > busiest->Total())
+                busiest = &slot;
+        }
+        parts.busiest.Add(*busiest);
+        parts.bandsNs += NsSince(partLast);
+
         if (srcProf)
         {
             ++g_cellBandBusy[GetId()].skipped; // K-4: counting adds to a sampled pass's slot times; K-3 leaves it out
@@ -2129,6 +2303,11 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
 
     // P8: the pool changes the cell threads queued, now that no band runs.
     RunDeferredPoolOps();
+    if (bandProf)
+    {
+        g_cellParts[GetId()].afterNs += NsSince(partLast);
+        ++g_cellParts[GetId()].passes;
+    }
 }
 
 inline void Map::UpdateActiveCellsSynch(uint32 now, uint32 diff)
@@ -2167,9 +2346,23 @@ inline void Map::UpdateCells(uint32 map_diff)
     /// update active cells around players and active objects
     if (IsContinent() && m_cellThreads->status() == ThreadPool::Status::READY)
         UpdateActiveCellsAsynch(now, diff);
+    else if (GetId() < 2 && CoreProfileIntervalMs() != 0)
+    {
+        auto partLast = std::chrono::steady_clock::now();
+        UpdateActiveCellsSynch(now, diff);
+        g_cellParts[GetId()].synchNs += NsSince(partLast);
+        ++g_cellParts[GetId()].synchPasses;
+    }
     else
         UpdateActiveCellsSynch(now, diff);
 
+    bool const motionProf = GetId() < 2 && CoreProfileIntervalMs() != 0 && !unitsMvtUpdate.empty();
+    std::chrono::steady_clock::time_point motionLast;
+    if (motionProf)
+    {
+        motionLast = std::chrono::steady_clock::now();
+        g_cellParts[GetId()].motionUnits += unitsMvtUpdate.size();
+    }
     if (IsContinent() && m_motionThreads->status() == ThreadPool::Status::READY && !unitsMvtUpdate.empty())
     {
         for (auto it = unitsMvtUpdate.begin(); it != unitsMvtUpdate.end(); it++)
@@ -2180,6 +2373,8 @@ inline void Map::UpdateCells(uint32 map_diff)
         m_motionThreads->processWorkload().wait();
     }
     unitsMvtUpdate.clear();
+    if (motionProf)
+        g_cellParts[GetId()].motionNs += NsSince(motionLast);
 }
 
 
@@ -2295,6 +2490,23 @@ void Map::DoUpdate(uint32 maxDiff)
 // Object.cpp (Visibility.HeadlessClientData): values blocks skipped for headless viewers and built for the others
 // (WorldObjectChangeAccumulator), create and destroy blocks skipped (Player::UpdateVisibilityOf); all maps. Map 0's
 // COREPROF window prints and clears them.
+//
+// Three more lines per interval split two sections and the player saves (all TEMPORARY, coordinator 2026-12-24):
+// "COREPROF cells parts map": the wall part adds up to the map line's `cells`: mark + busiest slot (its creatures, pets,
+//   game objects, dynamic objects and scan) + pool (starting the band threads and waiting beyond the busiest slot) +
+//   after + motion + synch. The thread part is the sum over all band slots, so it is more than the wall. Players and bots
+//   are not updated in `cells` at all (ObjectUpdater skips them): their time is `players` and `players2`. pets = hunter
+//   and warlock pets and other Pet objects; totems and other summons count as creatures. With MTCells off everything is
+//   `synch` and the kinds read 0. `pool` is what is left of the wait, so the sum alone can't show a badly timed kind:
+//   for that, compare busiest slot with `bands max=` on the "COREPROF cells map" line, which is timed separately.
+// "COREPROF reloc parts map": the wall part adds up to the map line's `reloc`: prepare + busiest slot + pool + clear. The
+//   thread part splits the relocated units into players, pets and creatures, each with: own view (what the unit's
+//   cameras see: players, mostly), viewers (telling the players around it) and active (the map's active objects, players
+//   only). All 0 when nothing moved.
+// "COREPROF player saves" (map 0's window, all maps): Player::SaveToDB on the calling thread: building the statements,
+//   the pet's save and queueing them, not the database workers. "0 saves" = nobody was saved in that window.
+// Cost: about 17 ns per clock read (measured on Jeff's PC), once per updated cell that is not empty, once per non-empty object list, three
+// times per relocated unit and twice per save. With the interval at 0 none of it is timed.
 extern std::atomic<uint64> g_objupdValuesSkipped;
 extern std::atomic<uint64> g_objupdValuesBuilt;
 extern std::atomic<uint64> g_visCreateSkipped;
@@ -2323,6 +2535,60 @@ namespace
 
     // One per continent; a continent is updated by one thread at a time.
     MapProfile g_mapProfile[2];
+
+    // Reloc parts: what one visibility slot spent, per kind of relocated unit and step. Each slot fills its own; the
+    // map's thread reads them after the wait.
+    struct RelocSlot
+    {
+        enum Unit : uint8 { PLAYERS, PETS, CREATURES, UNITS };
+        enum Step : uint8 { OWN_VIEW, VIEWERS, ACTIVE, STEPS };
+        uint64 ns[UNITS][STEPS] = {};
+        uint64 count[UNITS] = {};
+        uint8 unit = PLAYERS;
+        uint8 step = OWN_VIEW;
+        std::chrono::steady_clock::time_point last;
+
+        // The time since the last mark belongs to the running step; `next` runs from here.
+        void Mark(Step next)
+        {
+            ns[unit][step] += NsSince(last);
+            step = next;
+        }
+
+        uint64 Total() const
+        {
+            uint64 all = 0;
+            for (auto const& steps : ns)
+                for (uint64 part : steps)
+                    all += part;
+            return all;
+        }
+
+        void Add(RelocSlot const& other)
+        {
+            for (uint32 u = 0; u < UNITS; ++u)
+            {
+                count[u] += other.count[u];
+                for (uint32 s = 0; s < STEPS; ++s)
+                    ns[u][s] += other.ns[u][s];
+            }
+        }
+    };
+
+    // Set only while this thread works through relocated units with the profile on (Map::UpdateObjectVisibility has
+    // many other callers).
+    thread_local RelocSlot* t_relocSlot = nullptr;
+
+    struct RelocParts
+    {
+        uint64 prepareNs = 0; // wall: listing the units, handing out the work
+        uint64 busiestNs = 0; // wall: the slot that worked longest
+        uint64 poolNs = 0;    // wall: waiting for the other slots beyond that
+        uint64 clearNs = 0;   // wall: emptying the list
+        uint32 slots = 0;     // the most slots a pass used
+        RelocSlot all;        // thread time, every slot
+    };
+    RelocParts g_relocParts[2];
 
     // The other maps (dungeon, raid and battleground copies): the whole of
     // Map::Update, one "COREPROF inst" line per copy and interval. Copies are
@@ -2381,6 +2647,44 @@ namespace
         uint32 m_players;
         std::chrono::steady_clock::time_point m_start;
     };
+}
+
+// The "cells parts" and "reloc parts" lines of one continent's window, then clears them. usPerMs = updates x 1000, as in
+// the map line, so every ms here is per map update too.
+static void PrintCellAndRelocParts(uint32 mapId, double usPerMs, double cellsMs, double relocMs)
+{
+    double const n = usPerMs * 1000.0; // ns
+    CellParts& c = g_cellParts[mapId];
+    uint64 const busiest = c.busiest.Total();
+    uint64 const pool = c.bandsNs > busiest ? c.bandsNs - busiest : 0;
+    double const passes = c.passes ? double(c.passes) : 1.0;
+    typedef CellKindTimes K;
+    sLog.out(LOG_PERFORMANCE, "COREPROF cells parts map %u: %llu passes (+ %llu synch) | wall ms per update: mark %.2f, busiest slot %.2f (creatures %.2f, pets %.2f, game objects %.2f, dynamic %.2f, scan %.2f), pool %.2f, after %.2f, motion %.2f, synch %.2f = %.2f of cells %.2f | thread ms per update, all slots summed: creatures %.2f, pets %.2f, game objects %.2f, dynamic %.2f, scan %.2f = %.2f | updated per pass: creatures %.0f, pets %.0f, game objects %.0f, dynamic %.0f, motion %.0f; players 0 (they are in players and players2)",
+        mapId, (unsigned long long)c.passes, (unsigned long long)c.synchPasses, c.markNs / n, busiest / n,
+        c.busiest.ns[K::CREATURES] / n, c.busiest.ns[K::PETS] / n, c.busiest.ns[K::GAMEOBJECTS] / n,
+        c.busiest.ns[K::DYNAMIC] / n, c.busiest.ns[K::SCAN] / n, pool / n, c.afterNs / n, c.motionNs / n, c.synchNs / n,
+        (c.markNs + busiest + pool + c.afterNs + c.motionNs + c.synchNs) / n, cellsMs,
+        c.allSlots.ns[K::CREATURES] / n, c.allSlots.ns[K::PETS] / n, c.allSlots.ns[K::GAMEOBJECTS] / n,
+        c.allSlots.ns[K::DYNAMIC] / n, c.allSlots.ns[K::SCAN] / n, c.allSlots.Total() / n,
+        c.allSlots.count[K::CREATURES] / passes, c.allSlots.count[K::PETS] / passes,
+        c.allSlots.count[K::GAMEOBJECTS] / passes, c.allSlots.count[K::DYNAMIC] / passes, double(c.motionUnits) / std::max<uint64>(c.passes + c.synchPasses, 1));
+    c = CellParts();
+
+    RelocParts& r = g_relocParts[mapId];
+    typedef RelocSlot R;
+    double const updates = usPerMs / 1000.0;
+    auto const ms = [&r, n](uint32 unit, uint32 step) { return r.all.ns[unit][step] / n; };
+    sLog.out(LOG_PERFORMANCE, "COREPROF reloc parts map %u: up to %u slots | wall ms per update: prepare %.2f, busiest slot %.2f, pool %.2f, clear %.2f = %.2f of reloc %.2f | thread ms per update, all slots summed: players %.2f (own view %.2f, viewers %.2f, active %.2f), pets %.2f (own view %.2f, viewers %.2f), creatures %.2f (own view %.2f, viewers %.2f) = %.2f | units per update: players %.1f, pets %.1f, creatures %.1f",
+        mapId, r.slots, r.prepareNs / n, r.busiestNs / n, r.poolNs / n, r.clearNs / n,
+        (r.prepareNs + r.busiestNs + r.poolNs + r.clearNs) / n, relocMs,
+        ms(R::PLAYERS, R::OWN_VIEW) + ms(R::PLAYERS, R::VIEWERS) + ms(R::PLAYERS, R::ACTIVE),
+        ms(R::PLAYERS, R::OWN_VIEW), ms(R::PLAYERS, R::VIEWERS), ms(R::PLAYERS, R::ACTIVE),
+        ms(R::PETS, R::OWN_VIEW) + ms(R::PETS, R::VIEWERS) + ms(R::PETS, R::ACTIVE),
+        ms(R::PETS, R::OWN_VIEW), ms(R::PETS, R::VIEWERS) + ms(R::PETS, R::ACTIVE),
+        ms(R::CREATURES, R::OWN_VIEW) + ms(R::CREATURES, R::VIEWERS) + ms(R::CREATURES, R::ACTIVE),
+        ms(R::CREATURES, R::OWN_VIEW), ms(R::CREATURES, R::VIEWERS) + ms(R::CREATURES, R::ACTIVE),
+        r.all.Total() / n, r.all.count[R::PLAYERS] / updates, r.all.count[R::PETS] / updates, r.all.count[R::CREATURES] / updates);
+    r = RelocParts();
 }
 
 void Map::Update(uint32 t_diff)
@@ -2583,6 +2887,7 @@ void Map::Update(uint32 t_diff)
                     (unsigned long long)band.steps, sWorld.getConfig(CONFIG_UINT32_MTCELLS_SAFEDISTANCE) / uint32(SIZE_OF_GRID_CELL) + 1);
             }
             band = CellBandBusy();
+            PrintCellAndRelocParts(GetId(), n, prof.us[MapProfile::CELLS] / n, prof.us[MapProfile::RELOC] / n);
             // K-4: per sampled pass, each kind: objects of that kind | cells it marks / cells only it marks.
             CellSourceProfile& src = g_cellSource[GetId()];
             if (src.passes)
@@ -2644,6 +2949,11 @@ void Map::Update(uint32 t_diff)
                     windowMs / 1000.0, (unsigned long long)wLoads, (unsigned long long)wUs,
                     (unsigned long long)g_whisperLoadMaxUs.exchange(0, std::memory_order_relaxed),
                     (unsigned long long)g_whisperHeadlessSkipped.exchange(0, std::memory_order_relaxed));
+                uint64 const saves = g_playerSaves.exchange(0, std::memory_order_relaxed);
+                uint64 const saveUs = g_playerSaveUs.exchange(0, std::memory_order_relaxed);
+                sLog.out(LOG_PERFORMANCE, "COREPROF player saves (all maps, %.1f s): %llu saves, sum %.1f ms on the calling threads, mean %.0f us, max %llu us (preparing and queueing, not the database workers)",
+                    windowMs / 1000.0, (unsigned long long)saves, saveUs / 1000.0, saves ? double(saveUs) / saves : 0.0,
+                    (unsigned long long)g_playerSaveMaxUs.exchange(0, std::memory_order_relaxed));
             }
             prof = MapProfile();
         }
@@ -3219,7 +3529,12 @@ void Map::UpdateObjectVisibility(WorldObject* obj, Cell cell, CellPair cellpair)
     cell.SetNoCreate();
     MaNGOS::VisibleChangesNotifier notifier(*obj);
     TypeContainerVisitor<MaNGOS::VisibleChangesNotifier, WorldTypeMapContainer > player_notifier(notifier);
+    RelocSlot* const relocSlot = t_relocSlot;
+    if (relocSlot)
+        relocSlot->Mark(RelocSlot::VIEWERS);
     cell.Visit(cellpair, player_notifier, *this, *obj, obj->GetVisibilityDistance());
+    if (relocSlot)
+        relocSlot->Mark(RelocSlot::ACTIVE);
 
     // Update visibility of active objects within the map.
     // Important performance note: if continents are not instantiated
@@ -4517,6 +4832,10 @@ void Map::UpdateVisibilityForRelocations()
     uint32 objectsCount = i_unitsRelocated.size();
     if (!objectsCount)
         return;
+    bool const relocProf = GetId() < 2 && CoreProfileIntervalMs() != 0;
+    std::chrono::steady_clock::time_point partLast;
+    if (relocProf)
+        partLast = std::chrono::steady_clock::now();
     _processingUnitsRelocation = true;
 
     // Compute number of threads to spawn
@@ -4539,15 +4858,30 @@ void Map::UpdateVisibilityForRelocations()
         t.emplace_back(it);
     std::atomic<int> ait(0);
     uint32 timeout = sWorld.getConfig(CONFIG_UINT32_MAP_VISIBILITYUPDATE_TIMEOUT);
-    auto f = [&t, &ait, beginTime=now, timeout](){
+    std::vector<RelocSlot> relocSlots(relocProf ? threads : 0);
+    std::atomic<uint32> nextSlot(0);
+    auto f = [&t, &ait, &relocSlots, &nextSlot, beginTime=now, timeout](){
+        RelocSlot* const slot = relocSlots.empty() ? nullptr : &relocSlots[nextSlot++];
+        if (slot)
+            slot->last = std::chrono::steady_clock::now();
+        t_relocSlot = slot;
         int it = ait++;
         while (it < t.size())
         {
+            if (slot)
+            {
+                Unit const* const unit = *t[it];
+                slot->unit = unit->GetTypeId() == TYPEID_PLAYER ? RelocSlot::PLAYERS : unit->IsPet() ? RelocSlot::PETS : RelocSlot::CREATURES;
+                ++slot->count[slot->unit];
+            }
             (*t[it])->ProcessRelocationVisibilityUpdates();
+            if (slot)
+                slot->Mark(RelocSlot::OWN_VIEW);
             if (WorldTimer::getMSTimeDiffToNow(beginTime) > timeout)
                 break;
             it = ait++;
         }
+        t_relocSlot = nullptr;
     };
     for (uint32 i = 0; i < threads -1; ++i)
         m_visibilityThreads << f;
@@ -4555,10 +4889,26 @@ void Map::UpdateVisibilityForRelocations()
     std::future<void> job;
     if (m_visibilityThreads)
         job = m_visibilityThreads->processWorkload();
+    if (relocProf)
+        g_relocParts[GetId()].prepareNs += NsSince(partLast);
 
     f();
     if (job.valid())
         job.wait();
+    if (relocProf)
+    {
+        RelocParts& parts = g_relocParts[GetId()];
+        uint64 busiest = 0;
+        for (RelocSlot const& slot : relocSlots)
+        {
+            parts.all.Add(slot);
+            busiest = std::max(busiest, slot.Total());
+        }
+        uint64 const wall = NsSince(partLast);
+        parts.busiestNs += busiest;
+        parts.poolNs += wall > busiest ? wall - busiest : 0;
+        parts.slots = std::max(parts.slots, threads);
+    }
     if (ait >= i_unitsRelocated.size()) //ait is increased before checks, so max value is `objectsCount + threads`
         i_unitsRelocated.clear();
     else
@@ -4570,6 +4920,8 @@ void Map::UpdateVisibilityForRelocations()
         --_unitRelocationThreads;
 
     _processingUnitsRelocation = false;
+    if (relocProf)
+        g_relocParts[GetId()].clearNs += NsSince(partLast);
 
 #ifdef MAP_UPDATEVISIBILITY_PROFILE
     uint32 diff = WorldTimer::getMSTimeDiffToNow(now);

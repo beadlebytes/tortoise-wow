@@ -2280,3 +2280,20 @@ SOAP.Port = 7878
 ###################################################################################################################
 
 # Diag.CoreProfile.SlowTickMs = 0
+
+###################################################################################################################
+# COREPROF INTERVAL LINES (diag, the two continents)
+#
+#    Diag.CoreProfile.IntervalSec
+#        > 0 writes the COREPROF lines to perf.log every this many seconds: where each continent's update time goes
+#        ("COREPROF map"), and its details. The two "parts" lines and the saves line (temporary) split it further:
+#          cells parts   - the map line's `cells`: creatures, pets, game objects, dynamic objects, scan, and overhead
+#          reloc parts   - the map line's `reloc`: by relocated unit and by step
+#          player saves  - count and time of preparing a save on the thread that asks for it, all maps
+#        "wall ms" is time the map waited and adds up to the map line; "thread ms" adds up every worker thread, so
+#        it can be more than the wall. The fields are explained above CoreProfileIntervalMs in Map.cpp.
+#        Read once at start: a change needs a restart.
+#        Default: 0 (off, nothing is timed or written)
+###################################################################################################################
+
+# Diag.CoreProfile.IntervalSec = 0

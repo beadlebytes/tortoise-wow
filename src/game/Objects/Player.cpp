@@ -74,6 +74,7 @@
 #include "miscellaneous/feature_transmog.h"
 #include "Config/Config.h"
 #include <atomic>
+#include <chrono>
 #include "ZoneScript.h"
 #include "ZoneScriptMgr.h"
 #include "PlayerAI.h"
@@ -18326,6 +18327,41 @@ void Player::_LoadGuild(QueryResult* result)
 /***                   SAVE SYSTEM                     ***/
 /*********************************************************/
 
+// TEMPORARY (coordinator 2026-12-24): how long preparing a save holds the calling thread (a map's update, or the world
+// thread for a logout), while Diag.CoreProfile.IntervalSec is set. Printed and cleared with map 0's COREPROF lines
+// (Map.cpp). Saves that stop early (saving disabled, far teleport) are not counted. A `direct` save also runs its
+// queries here, so it counts them.
+std::atomic<uint64> g_playerSaves{0};
+std::atomic<uint64> g_playerSaveUs{0};
+std::atomic<uint64> g_playerSaveMaxUs{0};
+
+namespace
+{
+struct PlayerSaveTimer
+{
+    PlayerSaveTimer()
+    {
+        static bool const on = sConfig.GetIntDefault("Diag.CoreProfile.IntervalSec", 0) > 0;
+        m_on = on;
+        if (m_on)
+            m_start = std::chrono::steady_clock::now();
+    }
+    ~PlayerSaveTimer()
+    {
+        if (!m_on)
+            return;
+        uint64 const us = uint64(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - m_start).count());
+        g_playerSaves.fetch_add(1, std::memory_order_relaxed);
+        g_playerSaveUs.fetch_add(us, std::memory_order_relaxed);
+        uint64 seen = g_playerSaveMaxUs.load(std::memory_order_relaxed);
+        while (us > seen && !g_playerSaveMaxUs.compare_exchange_weak(seen, us, std::memory_order_relaxed))
+            ;
+    }
+    bool m_on;
+    std::chrono::steady_clock::time_point m_start;
+};
+} // namespace
+
 bool Player::SaveToDB(bool online, bool force, bool direct)
 {
     // we should assure this: ASSERT((m_nextSave != sWorld.getConfig(CONFIG_UINT32_INTERVAL_SAVE)));
@@ -18345,6 +18381,7 @@ bool Player::SaveToDB(bool online, bool force, bool direct)
     if (!CharacterDatabase.BeginTransaction(GetGUIDLow()))
         return false;
 
+    PlayerSaveTimer const saveTimer;
     m_honorMgr.Update();
 
     static SqlStatementID insChar;
