@@ -1146,6 +1146,8 @@ class World
         static float GetVisibleObjectGreyDistance() { return m_VisibleObjectGreyDistance; }
 
         static float GetRelocationLowerLimitSq() { return m_relocation_lower_limit_sq; }
+        static bool SkipRepeatActiveCheck() { return m_skipRepeatActiveCheck; }
+        static float GetHeadlessOwnViewDistanceSq() { return m_headlessOwnViewDistanceSq; }
         static uint32 GetRelocationAINotifyDelay() { return m_relocation_ai_notify_delay; }
 
         std::string const& GetWardenModuleDirectory() const { return m_wardenModuleDirectory; }
@@ -1374,6 +1376,8 @@ class World
         static float m_VisibleObjectGreyDistance;
 
         static float  m_relocation_lower_limit_sq;
+        static bool   m_skipRepeatActiveCheck;
+        static float  m_headlessOwnViewDistanceSq;
         static uint32 m_relocation_ai_notify_delay;
 
         // CLI command holder to be thread safe

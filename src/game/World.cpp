@@ -149,6 +149,8 @@ float World::m_VisibleUnitGreyDistance = 0;
 float World::m_VisibleObjectGreyDistance = 0;
 
 float  World::m_relocation_lower_limit_sq = 10.f * 10.f;
+bool   World::m_skipRepeatActiveCheck = false;
+float  World::m_headlessOwnViewDistanceSq = 0.f;
 uint32 World::m_relocation_ai_notify_delay = 1000u;
 
 using namespace std::literals::chrono_literals;
@@ -688,6 +690,9 @@ void World::LoadConfigSettingsCommonPart(bool reload)
 
     m_relocation_ai_notify_delay = sConfig.GetIntDefault("Visibility.AIRelocationNotifyDelay", 1000u);
     m_relocation_lower_limit_sq = pow(sConfig.GetFloatDefault("Visibility.RelocationLowerLimit", 10), 2);
+    m_skipRepeatActiveCheck = sConfig.GetBoolDefault("Visibility.SkipRepeatActiveCheck", false);
+    float const headlessOwnViewDistance = std::max(sConfig.GetFloatDefault("Visibility.HeadlessOwnViewDistance", 0.f), 0.f);
+    m_headlessOwnViewDistanceSq = headlessOwnViewDistance * headlessOwnViewDistance;
 
     m_VisibleUnitGreyDistance = sConfig.GetFloatDefault("Visibility.Distance.Grey.Unit", 1);
     if (m_VisibleUnitGreyDistance > MAX_VISIBILITY_DISTANCE)

@@ -2592,12 +2592,12 @@ void WorldObject::UpdateVisibilityAndView()
     GetViewPoint().Event_ViewPointVisibilityChanged();
 }
 
-void WorldObject::UpdateObjectVisibility()
+void WorldObject::UpdateObjectVisibility(bool activeObjects)
 {
     CellPair p = MaNGOS::ComputeCellPair(GetPositionX(), GetPositionY());
     Cell cell(p);
 
-    GetMap()->UpdateObjectVisibility(this, cell, p);
+    GetMap()->UpdateObjectVisibility(this, cell, p, activeObjects);
 }
 
 void WorldObject::AddToClientUpdateList()

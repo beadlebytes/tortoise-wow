@@ -10902,14 +10902,43 @@ void Unit::OnRelocated()
     ScheduleAINotify(World::GetRelocationAINotifyDelay());
 }
 
-void Unit::ProcessRelocationVisibilityUpdates()
+// Visibility.HeadlessOwnViewDistance: may this player's own view wait? Only for a player with no client that is out of
+// combat, sees through its own eyes, is watched through by nobody else, and is still near its last refresh.
+static bool CanOwnViewWait(Player* player)
+{
+    float const distSq = World::GetHeadlessOwnViewDistanceSq();
+    if (distSq <= 0.0f)
+        return false;
+
+    WorldSession const* const session = player->GetSession();
+    if (!session || !session->IsHeadless() || player->IsInCombat())
+        return false;
+
+    Camera& camera = player->GetCamera();
+    return camera.GetBody() == player && player->GetViewPoint().IsOnlyViewer(&camera) && camera.IsOwnViewFresh(distSq);
+}
+
+Unit::OwnViewResult Unit::ProcessRelocationVisibilityUpdates()
 {
     m_needUpdateVisibility = false;
     if (!IsInWorld())
-        return;
+        return OwnViewResult::Other;
 
+    Player* const player = ToPlayer();
+    if (player && CanOwnViewWait(player))
+    {
+        // The check of the active objects is part of the own view, so it waits too. The viewers never do.
+        UpdateObjectVisibility(false);
+        return OwnViewResult::Skipped;
+    }
+
+    uint32 const runsBefore = player ? player->GetCamera().GetOwnViewRuns() : 0;
     GetViewPoint().Call_UpdateVisibilityForOwner(); // HEAVY LOAD
-    UpdateObjectVisibility();
+
+    // The own view ends with the check of the active objects. Repeat it only if that view did not run.
+    bool const ownViewRan = player && player->GetCamera().GetOwnViewRuns() != runsBefore && player->GetCamera().GetBody() == player;
+    UpdateObjectVisibility(!(ownViewRan && World::SkipRepeatActiveCheck()));
+    return ownViewRan ? OwnViewResult::Ran : OwnViewResult::Other;
 }
 
 // BEGIN Nostalrius specific functions

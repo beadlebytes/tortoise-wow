@@ -2544,6 +2544,8 @@ namespace
         enum Step : uint8 { OWN_VIEW, VIEWERS, ACTIVE, STEPS };
         uint64 ns[UNITS][STEPS] = {};
         uint64 count[UNITS] = {};
+        uint64 ownRun = 0;     // players whose own view ran
+        uint64 ownSkipped = 0; // players whose own view waits (Visibility.HeadlessOwnViewDistance)
         uint8 unit = PLAYERS;
         uint8 step = OWN_VIEW;
         std::chrono::steady_clock::time_point last;
@@ -2566,6 +2568,8 @@ namespace
 
         void Add(RelocSlot const& other)
         {
+            ownRun += other.ownRun;
+            ownSkipped += other.ownSkipped;
             for (uint32 u = 0; u < UNITS; ++u)
             {
                 count[u] += other.count[u];
@@ -2649,10 +2653,53 @@ namespace
     };
 }
 
+// Players that a client still has listed although they are beyond view distance, over every client on one map.
+struct FarListed
+{
+    uint32 count = 0;
+    float maxDist = -1.0f; // the farthest listed player, in or out of view distance; -1: no client, or none lists a player
+};
+
+// Runs on the map's thread, once per profile window, when no other thread works on the map. A client in flight sees
+// farther and passengers of one transport always see each other, so both are left out.
+static FarListed CountFarListed(Map& map)
+{
+    FarListed result;
+    Map::PlayerList const& players = map.GetPlayers();
+    for (auto itr = players.begin(); itr != players.end(); ++itr)
+    {
+        Player* const player = itr->getSource();
+        if (!player || !player->IsInWorld() || !player->GetSession() || player->GetSession()->IsHeadless() || player->IsTaxiFlying())
+            continue;
+
+        WorldObject const* const body = player->GetCamera().GetBody();
+        std::vector<ObjectGuid> listed;
+        {
+            std::shared_lock<std::shared_mutex> lock(player->m_visibleGUIDs_lock);
+            for (ObjectGuid const& guid : player->m_visibleGUIDs)
+                if (guid.IsPlayer())
+                    listed.push_back(guid);
+        }
+        for (ObjectGuid const& guid : listed)
+        {
+            Player const* const other = map.GetPlayer(guid);
+            if (!other || other == player || (other->GetTransport() && other->GetTransport() == player->GetTransport()))
+                continue;
+
+            float const dist = body->GetDistance2d(other, SizeFactor::None);
+            result.maxDist = std::max(result.maxDist, dist);
+            if (dist > std::max(other->GetVisibilityDistance(), other->GetVisibilityModifier()))
+                ++result.count;
+        }
+    }
+    return result;
+}
+
 // The "cells parts" and "reloc parts" lines of one continent's window, then clears them. usPerMs = updates x 1000, as in
 // the map line, so every ms here is per map update too.
-static void PrintCellAndRelocParts(uint32 mapId, double usPerMs, double cellsMs, double relocMs)
+static void PrintCellAndRelocParts(Map& map, double usPerMs, double cellsMs, double relocMs)
 {
+    uint32 const mapId = map.GetId();
     double const n = usPerMs * 1000.0; // ns
     CellParts& c = g_cellParts[mapId];
     uint64 const busiest = c.busiest.Total();
@@ -2673,8 +2720,9 @@ static void PrintCellAndRelocParts(uint32 mapId, double usPerMs, double cellsMs,
     RelocParts& r = g_relocParts[mapId];
     typedef RelocSlot R;
     double const updates = usPerMs / 1000.0;
+    FarListed const farListed = CountFarListed(map);
     auto const ms = [&r, n](uint32 unit, uint32 step) { return r.all.ns[unit][step] / n; };
-    sLog.out(LOG_PERFORMANCE, "COREPROF reloc parts map %u: up to %u slots | wall ms per update: prepare %.2f, busiest slot %.2f, pool %.2f, clear %.2f = %.2f of reloc %.2f | thread ms per update, all slots summed: players %.2f (own view %.2f, viewers %.2f, active %.2f), pets %.2f (own view %.2f, viewers %.2f), creatures %.2f (own view %.2f, viewers %.2f) = %.2f | units per update: players %.1f, pets %.1f, creatures %.1f",
+    sLog.out(LOG_PERFORMANCE, "COREPROF reloc parts map %u: up to %u slots | wall ms per update: prepare %.2f, busiest slot %.2f, pool %.2f, clear %.2f = %.2f of reloc %.2f | thread ms per update, all slots summed: players %.2f (own view %.2f, viewers %.2f, active %.2f), pets %.2f (own view %.2f, viewers %.2f), creatures %.2f (own view %.2f, viewers %.2f) = %.2f | units per update: players %.1f, pets %.1f, creatures %.1f | own view run %llu, skipped %llu | far listed %u, max %.0f yd",
         mapId, r.slots, r.prepareNs / n, r.busiestNs / n, r.poolNs / n, r.clearNs / n,
         (r.prepareNs + r.busiestNs + r.poolNs + r.clearNs) / n, relocMs,
         ms(R::PLAYERS, R::OWN_VIEW) + ms(R::PLAYERS, R::VIEWERS) + ms(R::PLAYERS, R::ACTIVE),
@@ -2683,7 +2731,8 @@ static void PrintCellAndRelocParts(uint32 mapId, double usPerMs, double cellsMs,
         ms(R::PETS, R::OWN_VIEW), ms(R::PETS, R::VIEWERS) + ms(R::PETS, R::ACTIVE),
         ms(R::CREATURES, R::OWN_VIEW) + ms(R::CREATURES, R::VIEWERS) + ms(R::CREATURES, R::ACTIVE),
         ms(R::CREATURES, R::OWN_VIEW), ms(R::CREATURES, R::VIEWERS) + ms(R::CREATURES, R::ACTIVE),
-        r.all.Total() / n, r.all.count[R::PLAYERS] / updates, r.all.count[R::PETS] / updates, r.all.count[R::CREATURES] / updates);
+        r.all.Total() / n, r.all.count[R::PLAYERS] / updates, r.all.count[R::PETS] / updates, r.all.count[R::CREATURES] / updates,
+        (unsigned long long)r.all.ownRun, (unsigned long long)r.all.ownSkipped, farListed.count, farListed.maxDist);
     r = RelocParts();
 }
 
@@ -2887,7 +2936,7 @@ void Map::Update(uint32 t_diff)
                     (unsigned long long)band.steps, sWorld.getConfig(CONFIG_UINT32_MTCELLS_SAFEDISTANCE) / uint32(SIZE_OF_GRID_CELL) + 1);
             }
             band = CellBandBusy();
-            PrintCellAndRelocParts(GetId(), n, prof.us[MapProfile::CELLS] / n, prof.us[MapProfile::RELOC] / n);
+            PrintCellAndRelocParts(*this, n, prof.us[MapProfile::CELLS] / n, prof.us[MapProfile::RELOC] / n);
             // K-4: per sampled pass, each kind: objects of that kind | cells it marks / cells only it marks.
             CellSourceProfile& src = g_cellSource[GetId()];
             if (src.passes)
@@ -3523,7 +3572,7 @@ time_t Map::GetTime() const
     return currentTime;
 }
 
-void Map::UpdateObjectVisibility(WorldObject* obj, Cell cell, CellPair cellpair)
+void Map::UpdateObjectVisibility(WorldObject* obj, Cell cell, CellPair cellpair, bool activeObjects)
 {
     // Update visibility of objects in cells within draw distance
     cell.SetNoCreate();
@@ -3539,6 +3588,8 @@ void Map::UpdateObjectVisibility(WorldObject* obj, Cell cell, CellPair cellpair)
     // Update visibility of active objects within the map.
     // Important performance note: if continents are not instantiated
     // the list of active objects can be large (~360 total in the world)
+    if (!activeObjects)
+        return;
     if (Player *player = obj->ToPlayer())
         UpdateActiveObjectVisibility(player);
 }
@@ -4874,9 +4925,15 @@ void Map::UpdateVisibilityForRelocations()
                 slot->unit = unit->GetTypeId() == TYPEID_PLAYER ? RelocSlot::PLAYERS : unit->IsPet() ? RelocSlot::PETS : RelocSlot::CREATURES;
                 ++slot->count[slot->unit];
             }
-            (*t[it])->ProcessRelocationVisibilityUpdates();
+            Unit::OwnViewResult const ownView = (*t[it])->ProcessRelocationVisibilityUpdates();
             if (slot)
+            {
                 slot->Mark(RelocSlot::OWN_VIEW);
+                if (ownView == Unit::OwnViewResult::Ran)
+                    ++slot->ownRun;
+                else if (ownView == Unit::OwnViewResult::Skipped)
+                    ++slot->ownSkipped;
+            }
             if (WorldTimer::getMSTimeDiffToNow(beginTime) > timeout)
                 break;
             it = ait++;

@@ -60,6 +60,14 @@ class Camera
         // updates visibility of worldobjects around viewpoint for camera's owner
         void UpdateVisibilityForOwner();
 
+        // Counts the refreshes above that ran with the camera on its owner. A caller compares it before and after to
+        // know that one really ran (it can return early).
+        uint32 GetOwnViewRuns() const { return m_ownViewRuns; }
+
+        // true: a refresh ran with the camera on its owner since the owner was added to the map, and the owner is still
+        // closer than sqrt(distSq) yards to that spot.
+        bool IsOwnViewFresh(float distSq) const;
+
     private:
         // called when viewpoint changes visibility state
         void Event_AddedToWorld();
@@ -69,6 +77,14 @@ class Camera
 
         Player& m_owner;
         WorldObject* m_source;
+
+        // Where the last refresh with the camera on its owner ran. Kept whatever the settings are, so
+        // Visibility.HeadlessOwnViewDistance can be switched on while the server runs.
+        float m_ownViewX = 0.0f;
+        float m_ownViewY = 0.0f;
+        float m_ownViewZ = 0.0f;
+        bool m_ownViewValid = false; // false from leaving the map until the refresh on the next map entry
+        uint32 m_ownViewRuns = 0;
 
         void UpdateForCurrentViewPoint();
 
@@ -110,6 +126,9 @@ public:
     ~ViewPoint();
 
     bool hasViewers() const { return !m_cameras.empty(); }
+
+    // true: this camera watches from here and no other one does
+    bool IsOnlyViewer(Camera const* camera) const { return m_cameras.size() == 1 && m_cameras.front() == camera; }
 
     // these events are called when viewpoint changes visibility state
     void Event_AddedToWorld(GridType *grid)

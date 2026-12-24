@@ -1585,7 +1585,10 @@ class Unit : public WorldObject
         std::mutex asyncMovesplineLock;
 
         void OnRelocated();
-        void ProcessRelocationVisibilityUpdates();
+        // What the relocation pass did with a player's own view, for its counters. Other: not a player, not in world, or
+        // the camera is not on the player itself.
+        enum class OwnViewResult : uint8 { Other, Ran, Skipped };
+        OwnViewResult ProcessRelocationVisibilityUpdates();
         bool m_needUpdateVisibility;
 
     protected:

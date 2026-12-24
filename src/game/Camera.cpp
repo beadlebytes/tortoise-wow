@@ -119,6 +119,8 @@ void Camera::Event_AddedToWorld()
 
 void Camera::Event_RemovedFromWorld()
 {
+    m_ownViewValid = false;
+
     if (m_source == &m_owner)
     {
         m_gridRef.unlink();
@@ -163,6 +165,26 @@ void Camera::UpdateVisibilityForOwner()
     lock.unlock();
     Cell::VisitAllObjects(m_source, notifier, m_source->GetVisibilityDistance());
     notifier.Notify();
+
+    if (m_source == &m_owner)
+    {
+        m_ownViewX = m_owner.GetPositionX();
+        m_ownViewY = m_owner.GetPositionY();
+        m_ownViewZ = m_owner.GetPositionZ();
+        m_ownViewValid = true;
+        ++m_ownViewRuns;
+    }
+}
+
+bool Camera::IsOwnViewFresh(float distSq) const
+{
+    if (!m_ownViewValid)
+        return false;
+
+    float const dx = m_ownViewX - m_owner.GetPositionX();
+    float const dy = m_ownViewY - m_owner.GetPositionY();
+    float const dz = m_ownViewZ - m_owner.GetPositionZ();
+    return dx * dx + dy * dy + dz * dz < distSq;
 }
 
 //////////////////

@@ -1058,7 +1058,8 @@ class WorldObject : public Object
         void DeleteLater() { AddDelayedAction(OBJECT_DELAYED_ADD_TO_REMOVE_LIST); }
         virtual void DestroyForNearbyPlayers();
 
-        void UpdateObjectVisibility();
+        // activeObjects false: a player's check of the map's active objects is left out (see Map::UpdateObjectVisibility)
+        void UpdateObjectVisibility(bool activeObjects = true);
         virtual void UpdateVisibilityAndView();             // update visibility for object and object for all around
 
         // main visibility check function in normal case (ignore grey zone distance check)

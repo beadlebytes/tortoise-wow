@@ -469,7 +469,9 @@ class Map : public GridRefManager<NGridType>
 
         void AddObjectToRemoveList(WorldObject *obj);
 
-        void UpdateObjectVisibility(WorldObject* obj, Cell cell, CellPair cellpair);
+        // activeObjects false: leave out the check of the map's active objects at the end (players only). For a caller
+        // that has just done it, or whose player's own view is allowed to wait.
+        void UpdateObjectVisibility(WorldObject* obj, Cell cell, CellPair cellpair, bool activeObjects = true);
 
         void UpdateActiveObjectVisibility(Player *player);
         void UpdateActiveObjectVisibility(Player *player, ObjectGuidSet &visibleGuids);
