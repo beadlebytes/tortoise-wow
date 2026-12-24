@@ -2657,6 +2657,7 @@ namespace
 struct FarListed
 {
     uint32 count = 0;
+    uint32 gone = 0;       // listed, but no such player is on this map any more
     float maxDist = -1.0f; // the farthest listed player, in or out of view distance; -1: no client, or none lists a player
 };
 
@@ -2683,7 +2684,12 @@ static FarListed CountFarListed(Map& map)
         for (ObjectGuid const& guid : listed)
         {
             Player const* const other = map.GetPlayer(guid);
-            if (!other || other == player || (other->GetTransport() && other->GetTransport() == player->GetTransport()))
+            if (!other)
+            {
+                ++result.gone;
+                continue;
+            }
+            if (other == player || (other->GetTransport() && other->GetTransport() == player->GetTransport()))
                 continue;
 
             float const dist = body->GetDistance2d(other, SizeFactor::None);
@@ -2722,7 +2728,7 @@ static void PrintCellAndRelocParts(Map& map, double usPerMs, double cellsMs, dou
     double const updates = usPerMs / 1000.0;
     FarListed const farListed = CountFarListed(map);
     auto const ms = [&r, n](uint32 unit, uint32 step) { return r.all.ns[unit][step] / n; };
-    sLog.out(LOG_PERFORMANCE, "COREPROF reloc parts map %u: up to %u slots | wall ms per update: prepare %.2f, busiest slot %.2f, pool %.2f, clear %.2f = %.2f of reloc %.2f | thread ms per update, all slots summed: players %.2f (own view %.2f, viewers %.2f, active %.2f), pets %.2f (own view %.2f, viewers %.2f), creatures %.2f (own view %.2f, viewers %.2f) = %.2f | units per update: players %.1f, pets %.1f, creatures %.1f | own view run %llu, skipped %llu | far listed %u, max %.0f yd",
+    sLog.out(LOG_PERFORMANCE, "COREPROF reloc parts map %u: up to %u slots | wall ms per update: prepare %.2f, busiest slot %.2f, pool %.2f, clear %.2f = %.2f of reloc %.2f | thread ms per update, all slots summed: players %.2f (own view %.2f, viewers %.2f, active %.2f), pets %.2f (own view %.2f, viewers %.2f), creatures %.2f (own view %.2f, viewers %.2f) = %.2f | units per update: players %.1f, pets %.1f, creatures %.1f | own view run %llu, skipped %llu | far listed %u, max %.0f yd, gone %u",
         mapId, r.slots, r.prepareNs / n, r.busiestNs / n, r.poolNs / n, r.clearNs / n,
         (r.prepareNs + r.busiestNs + r.poolNs + r.clearNs) / n, relocMs,
         ms(R::PLAYERS, R::OWN_VIEW) + ms(R::PLAYERS, R::VIEWERS) + ms(R::PLAYERS, R::ACTIVE),
@@ -2732,7 +2738,7 @@ static void PrintCellAndRelocParts(Map& map, double usPerMs, double cellsMs, dou
         ms(R::CREATURES, R::OWN_VIEW) + ms(R::CREATURES, R::VIEWERS) + ms(R::CREATURES, R::ACTIVE),
         ms(R::CREATURES, R::OWN_VIEW), ms(R::CREATURES, R::VIEWERS) + ms(R::CREATURES, R::ACTIVE),
         r.all.Total() / n, r.all.count[R::PLAYERS] / updates, r.all.count[R::PETS] / updates, r.all.count[R::CREATURES] / updates,
-        (unsigned long long)r.all.ownRun, (unsigned long long)r.all.ownSkipped, farListed.count, farListed.maxDist);
+        (unsigned long long)r.all.ownRun, (unsigned long long)r.all.ownSkipped, farListed.count, farListed.maxDist, farListed.gone);
     r = RelocParts();
 }
 
@@ -3204,6 +3210,8 @@ void Map::Remove(Player *player, bool remove)
         if (!remove)
             SendRemoveTransports(player);
         UpdateObjectVisibility(player, cell, p);
+        // The line above reaches only the clients in cells within view distance.
+        player->GetCamera().RecheckClientsAfterWait(*this);
     }
 
     player->ClearUpdateMask(true);

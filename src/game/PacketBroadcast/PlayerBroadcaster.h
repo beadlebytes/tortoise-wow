@@ -62,6 +62,9 @@ public:
     void AddListener(Player const* player);
     void RemoveListener(Player const* player);
 
+    // The listeners that have a client. A copy, so the caller may add and remove listeners while it walks it.
+    std::vector<ObjectGuid> GetClientListeners();
+
     void ClearListeners();
     void SetInstanceId(uint32 id) { instanceId = id; }
 

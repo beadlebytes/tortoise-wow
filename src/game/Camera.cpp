@@ -25,6 +25,7 @@
 #include "Log.h"
 #include "Errors.h"
 #include "Player.h"
+#include "PlayerBroadcaster.h"
 
 Camera::Camera(Player* pl) : m_owner(*pl), m_source(pl)
 {
@@ -173,6 +174,32 @@ void Camera::UpdateVisibilityForOwner()
         m_ownViewZ = m_owner.GetPositionZ();
         m_ownViewValid = true;
         ++m_ownViewRuns;
+    }
+
+    RecheckClientsAfterWait(*m_source->GetMap());
+}
+
+void Camera::RecheckClientsAfterWait(Map& map)
+{
+    if (!m_ownViewWaited)
+        return;
+
+    m_ownViewWaited = false;
+    if (!m_owner.m_broadcaster)
+        return;
+
+    for (ObjectGuid const& guid : m_owner.m_broadcaster->GetClientListeners())
+    {
+        Player* const client = map.GetPlayer(guid);
+        if (!client)
+            continue;
+
+        client->UpdateVisibilityOf(client->GetCamera().GetBody(), &m_owner);
+
+        // Still one-sided, e.g. in the grey margin where a listed player stays listed but a new one is not added:
+        // check again after the next refresh.
+        if (client->IsInVisibleList(&m_owner) && !m_owner.IsInVisibleList(client))
+            m_ownViewWaited = true;
     }
 }
 

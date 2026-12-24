@@ -44,6 +44,16 @@ void PlayerBroadcaster::RemoveListener(Player const* player)
     m_listeners.erase(player->GetObjectGuid());
 }
 
+std::vector<ObjectGuid> PlayerBroadcaster::GetClientListeners()
+{
+    std::vector<ObjectGuid> clients;
+    const std::lock_guard<std::mutex> guard(m_listeners_lock);
+    for (const auto& itr : m_listeners)
+        if (itr.second && itr.second->m_socket)
+            clients.push_back(itr.first);
+    return clients;
+}
+
 void PlayerBroadcaster::ClearListeners()
 {
     const std::lock_guard<std::mutex> guard(m_listeners_lock);

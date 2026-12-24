@@ -1797,6 +1797,7 @@ Visibility.SkipRepeatActiveCheck = 0
 # every RelocationLowerLimit yards. Always refreshed as before: anyone with a client, in combat, with the camera
 # elsewhere, or watched through by another player. A value at or below RelocationLowerLimit changes next to nothing.
 # A higher value costs less, but a bot that walked away can stay on a standing player's screen that much longer.
+# Never more than a quarter of the current view distance is used, also when that distance shrinks under load.
 # ".reload config" applies it. Suggested: 25
 # Default: 0 (off, refreshed every RelocationLowerLimit yards)
 
@@ -2308,9 +2309,10 @@ SOAP.Port = 7878
 #          reloc parts   - the map line's `reloc`: by relocated unit and by step. Then, for the whole window:
 #                          own view run / skipped: relocated players whose own view was refreshed / left to wait
 #                          (Visibility.HeadlessOwnViewDistance). A player whose camera is elsewhere is in neither.
-#                          far listed N, max D yd: at the moment of the line, how many players the clients on this map
+#                          far listed N, max D yd, gone N: at the moment of the line, how many players the clients on this map
 #                          still have listed beyond view distance, and how far the farthest listed player is. Clients in
 #                          flight are left out. "0, max -1" = no client on this map, or none has a player listed.
+#                          gone = listed by a client, but no such player is on this map any more. Expected: 0.
 #          player saves  - count and time of preparing a save on the thread that asks for it, all maps
 #        "wall ms" is time the map waited and adds up to the map line; "thread ms" adds up every worker thread, so
 #        it can be more than the wall. The fields are explained above CoreProfileIntervalMs in Map.cpp.

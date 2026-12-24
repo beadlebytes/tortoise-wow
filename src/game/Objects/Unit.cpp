@@ -10904,11 +10904,15 @@ void Unit::OnRelocated()
 
 // Visibility.HeadlessOwnViewDistance: may this player's own view wait? Only for a player with no client that is out of
 // combat, sees through its own eyes, is watched through by nobody else, and is still near its last refresh.
+// Never more than a quarter of the view distance, whatever the setting says: that distance can shrink under load.
 static bool CanOwnViewWait(Player* player)
 {
-    float const distSq = World::GetHeadlessOwnViewDistanceSq();
-    if (distSq <= 0.0f)
+    float const setting = World::GetHeadlessOwnViewDistance();
+    if (setting <= 0.0f)
         return false;
+
+    float const dist = std::min(setting, player->GetVisibilityDistance() / 4.0f);
+    float const distSq = dist * dist;
 
     WorldSession const* const session = player->GetSession();
     if (!session || !session->IsHeadless() || player->IsInCombat())
@@ -10928,6 +10932,7 @@ Unit::OwnViewResult Unit::ProcessRelocationVisibilityUpdates()
     if (player && CanOwnViewWait(player))
     {
         // The check of the active objects is part of the own view, so it waits too. The viewers never do.
+        player->GetCamera().SetOwnViewWaited();
         UpdateObjectVisibility(false);
         return OwnViewResult::Skipped;
     }

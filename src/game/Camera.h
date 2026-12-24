@@ -68,6 +68,14 @@ class Camera
         // closer than sqrt(distSq) yards to that spot.
         bool IsOwnViewFresh(float distSq) const;
 
+        // The relocation pass left the refresh out (Visibility.HeadlessOwnViewDistance). While it waits, a client can list
+        // the owner without the owner listing that client, and then nothing tells the client that the owner has gone.
+        void SetOwnViewWaited() { m_ownViewWaited = true; }
+
+        // Only after a wait: every client that lists the owner checks it again, at any distance. Runs at the end of the
+        // next refresh, and when the owner leaves the map (then the owner must already be out of the world).
+        void RecheckClientsAfterWait(Map& map);
+
     private:
         // called when viewpoint changes visibility state
         void Event_AddedToWorld();
@@ -84,6 +92,7 @@ class Camera
         float m_ownViewY = 0.0f;
         float m_ownViewZ = 0.0f;
         bool m_ownViewValid = false; // false from leaving the map until the refresh on the next map entry
+        bool m_ownViewWaited = false; // stays set when the owner leaves the map: Map::Remove still needs it
         uint32 m_ownViewRuns = 0;
 
         void UpdateForCurrentViewPoint();
