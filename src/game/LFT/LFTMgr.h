@@ -192,7 +192,9 @@ class LFTManager
         std::string SerializeSignups(std::vector<ListingSignup> const& signups) const;
         std::vector<ListingSignup> DeserializeSignups(std::string const& value) const;
         bool CanPlayerSeeListing(Player const* player, Listing const& listing) const;
-        bool CanPlayersGroup(Player const* leader, Player const* member) const;
+        // A bot (a session without a client) only joins its own side, whatever AllowTwoSide.Interaction.Group says.
+        // sameParty: the two queued as one party already, so that rule comes too late for them.
+        bool CanPlayersGroup(Player const* leader, Player const* member, bool sameParty = false) const;
         bool CanQueuedPlayersGroup(QueuedPlayer const& seed, QueuedPlayer const& candidate) const;
 
         Listing* GetListing(uint32 id);

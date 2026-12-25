@@ -5,6 +5,7 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "World.h"
+#include "WorldSession.h"
 
 #include <algorithm>
 
@@ -390,14 +391,32 @@ bool LFTManager::TryBuildOfferForInstance(std::string const& instance)
     bool foundOffer = false;
     std::vector<ObjectGuid> queueOrder = GetQueueOrder();
 
+    // Each seed first with its own side only: a player of the other side taken in early would keep out every bot.
+    std::vector<std::pair<ObjectGuid, bool>> tries;
     for (ObjectGuid const& seedGuid : queueOrder)
     {
+        tries.emplace_back(seedGuid, true);
+        tries.emplace_back(seedGuid, false);
+    }
+
+    for (std::pair<ObjectGuid, bool> const& attempt : tries)
+    {
+        ObjectGuid const& seedGuid = attempt.first;
+        bool const ownSideOnly = attempt.second;
         QueueMap::const_iterator seed = m_queue.find(seedGuid);
         if (seed == m_queue.end())
             continue;
 
         if (m_playerOffers.find(seed->first) != m_playerOffers.end() || !HasInstance(seed->second.instances, instance))
             continue;
+
+        // A bot on its own has nobody of the other side to gain.
+        if (!ownSideOnly && seed->second.queueLeaderGuid.IsEmpty())
+        {
+            Player* seedPlayer = GetPlayer(seedGuid);
+            if (!seedPlayer || !seedPlayer->GetSession()->HasNetworkTransport())
+                continue;
+        }
 
         selectedRoles.clear();
         std::set<ObjectGuid> selected;
@@ -447,7 +466,11 @@ bool LFTManager::TryBuildOfferForInstance(std::string const& instance)
                 QueueMap::const_iterator queued = m_queue.find(guid);
                 if (queued == m_queue.end() || selected.find(guid) != selected.end() ||
                     m_playerOffers.find(guid) != m_playerOffers.end() || !HasInstance(queued->second.instances, instance) ||
-                    !CanQueuedPlayersGroup(seed->second, queued->second))
+                    !CanQueuedPlayersGroup(seed->second, queued->second) ||
+                    (ownSideOnly && queued->second.team != seed->second.team) ||
+                    // The seed alone doesn't settle it: a player of each side may match, but no bot matches both.
+                    !std::all_of(selected.begin(), selected.end(), [&](ObjectGuid const& other)
+                        { return CanQueuedPlayersGroup(m_queue.find(other)->second, queued->second); }))
                 {
                     blockFits = false;
                     break;
@@ -618,10 +641,14 @@ bool LFTManager::CanQueuedPlayersGroup(QueuedPlayer const& seed, QueuedPlayer co
 {
     Player* seedPlayer = GetPlayer(seed.guid);
     Player* candidatePlayer = GetPlayer(candidate.guid);
+    ObjectGuid const seedLeader = seed.queueLeaderGuid.IsEmpty() ? seed.guid : seed.queueLeaderGuid;
+    ObjectGuid const candidateLeader = candidate.queueLeaderGuid.IsEmpty() ? candidate.guid : candidate.queueLeaderGuid;
+    bool const sameParty = seedLeader == candidateLeader;
     if (seedPlayer && candidatePlayer)
-        return CanPlayersGroup(seedPlayer, candidatePlayer);
+        return CanPlayersGroup(seedPlayer, candidatePlayer, sameParty);
 
-    if (!sWorld.getConfig(CONFIG_BOOL_ALLOW_TWO_SIDE_INTERACTION_GROUP) && seed.team != candidate.team)
+    // One of them is not in the world, so nobody knows who is a bot: one side only.
+    if (seed.team != candidate.team && (!sameParty || !sWorld.getConfig(CONFIG_BOOL_ALLOW_TWO_SIDE_INTERACTION_GROUP)))
         return false;
 
     return seed.isHardcore == candidate.isHardcore;
@@ -759,7 +786,7 @@ void LFTManager::CleanupPlayer(ObjectGuid const& guid)
 // Generic module API. World-thread only. Reuses native queue/rolecheck/offers/groups
 // and addon packet behavior (SendQueueJoined/SendQueueLeft/TryMakeOffers).
 // Validates instances and role (AllowedRoleMask, native class mask); native grouping
-// constraints are team, hardcore and group formation (see CanQueuedPlayersGroup/
+// constraints are team (a bot never joins the other side), hardcore and group formation (see CanQueuedPlayersGroup/
 // CanPlayersGroup); level is not compared by the core and remains caller/instance
 // policy. Grouped callers enter native rolecheck requiring per-member responses;
 // the leader's roleMask is only initial validation. Solo enqueues directly and is

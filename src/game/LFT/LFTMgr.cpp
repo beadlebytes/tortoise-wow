@@ -4,6 +4,7 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "World.h"
+#include "WorldSession.h"
 
 LFTManager sLFTMgr;
 
@@ -170,12 +171,16 @@ void LFTManager::Send(Player* player, std::string const& message) const
         player->SendAddonMessage(LFT_PREFIX, message);
 }
 
-bool LFTManager::CanPlayersGroup(Player const* leader, Player const* member) const
+bool LFTManager::CanPlayersGroup(Player const* leader, Player const* member, bool sameParty) const
 {
     if (!leader || !member)
         return false;
 
     if (!sWorld.getConfig(CONFIG_BOOL_ALLOW_TWO_SIDE_INTERACTION_GROUP) && leader->GetTeam() != member->GetTeam())
+        return false;
+
+    if (!sameParty && leader->GetTeam() != member->GetTeam() &&
+        (!leader->GetSession()->HasNetworkTransport() || !member->GetSession()->HasNetworkTransport()))
         return false;
 
     return const_cast<Player*>(leader)->HandleHardcoreInteraction(const_cast<Player*>(member), true) == Player::HardcoreInteractionResult::Allowed;
