@@ -30,6 +30,7 @@ npc_wizzlecrank_shredder
 EndContentData */
 
 #include "scriptPCH.h"
+#include "WorldEventShared.h"
 
 struct npc_pollyAI : public ScriptedAI
 {
@@ -900,6 +901,34 @@ struct npc_regthar_deathgateAI : public ScriptedAI
         }
 
         ResetVars();
+    }
+    void OnScriptEventHappened(uint32 uiEvent, uint32 uiData, WorldObject* /*pInvoker*/) override
+    {
+        if (uiEvent != WorldEventShared::SCRIPT_EVENT_TIMED_EVENT)
+            return;
+
+        if (uiData == WorldEventShared::TIMED_EVENT_START)
+        {
+            if (m_creature->IsAlive())
+                StartEvent();
+        }
+        else if (eventPhase)
+        {
+            endEvent();
+
+            // Krom'zar's two companions are in none of the lists.
+            std::list<Creature*> invaders;
+            GetCreatureListWithEntryInGrid(invaders, m_creature, NPC_KOLKAR_INVADER, 300.0f);
+            for (Creature* pInvader : invaders)
+            {
+                if (!pInvader->IsTemporarySummon())
+                    continue;
+
+                auto pSummon = static_cast<TemporarySummon*>(pInvader);
+                if (pSummon->GetSummonerGuid() == m_creature->GetObjectGuid())
+                    pSummon->UnSummon();
+            }
+        }
     }
     void SummonedCreatureJustDied(Creature* pSummoned) override
     {

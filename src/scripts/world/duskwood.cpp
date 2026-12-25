@@ -15,6 +15,7 @@ EndContentData */
 
 #include "scriptPCH.h"
 #include "CreatureGroups.h"
+#include "WorldEventShared.h"
 
 enum NightmareCorruptionData
 {
@@ -380,6 +381,21 @@ struct elloEbonlockeAI : ScriptedAI
 
     bool SummonStitches();
 
+    // The timed event's way in: it does not wait for m_bCanSummon.
+    bool SpawnStitches();
+    void StopStitches();
+
+    void OnScriptEventHappened(uint32 uiEvent, uint32 uiData, WorldObject* /*pInvoker*/) override
+    {
+        if (uiEvent != WorldEventShared::SCRIPT_EVENT_TIMED_EVENT)
+            return;
+
+        if (uiData == WorldEventShared::TIMED_EVENT_STOP)
+            StopStitches();
+        else if (m_creature->IsAlive())
+            SpawnStitches();
+    }
+
     void LaunchStitches(Creature* pStitches) const;
 
     void UpdateAI(uint32 const uiDiff) override
@@ -522,6 +538,30 @@ struct npc_stitchesAI : npc_escortAI
                     pWatchman->DisappearAndDie();
             }
         }
+    }
+
+    void SendWatchHome()
+    {
+        // Blomberg calls Dodds and Paige a few seconds after he appears, so he
+        // is the one who knows them.
+        for (const auto& guid : m_lWatchman)
+        {
+            auto pWatchman = m_creature->GetMap()->GetCreature(guid);
+            if (!pWatchman || pWatchman->GetEntry() != NPC_WATCHER_BLOMBERG)
+                continue;
+
+            if (auto pBlombergAI = dynamic_cast<npc_watcher_blombergAI*>(pWatchman->AI()))
+            {
+                for (const auto& calledGuid : { pBlombergAI->m_DoddsGuid, pBlombergAI->m_PaigeGuid })
+                {
+                    auto pCalled = m_creature->GetMap()->GetCreature(calledGuid);
+                    if (pCalled && pCalled->IsAlive())
+                        pCalled->GetMotionMaster()->MoveTargetedHome();
+                }
+            }
+        }
+
+        DespawnWatcher();
     }
 
     Creature* SummonWatchman(uint8 index) const
@@ -696,10 +736,15 @@ CreatureAI* GetAI_stitches(Creature* pCreature)
 
 bool elloEbonlockeAI::SummonStitches()
 {
-    if (m_creature->GetMap()->GetCreature(m_stitchesGuid))
+    if (!m_bCanSummon)
         return false;
 
-    if (!m_bCanSummon)
+    return SpawnStitches();
+}
+
+bool elloEbonlockeAI::SpawnStitches()
+{
+    if (m_creature->GetMap()->GetCreature(m_stitchesGuid))
         return false;
 
     if (auto pStitches = m_creature->SummonCreature(NPC_STITCHES, -10277.63f, 54.27f, 42.2f, 4.22f, TEMPSUMMON_DEAD_DESPAWN, 0, true))
@@ -713,6 +758,24 @@ bool elloEbonlockeAI::SummonStitches()
     }
 
     return false;
+}
+
+// Takes Stitches and his watchmen away without a kill. Without StitchesDied()
+// Lord Ello would refuse every later Stitches.
+void elloEbonlockeAI::StopStitches()
+{
+    if (!m_stitchesGuid)
+        return;
+
+    if (auto pStitches = m_creature->GetMap()->GetCreature(m_stitchesGuid))
+    {
+        if (auto stitchesAI = dynamic_cast<npc_stitchesAI*>(pStitches->AI()))
+            stitchesAI->SendWatchHome();
+
+        pStitches->DespawnOrUnsummon();
+    }
+
+    StitchesDied();
 }
 
 void elloEbonlockeAI::LaunchStitches(Creature* pStitches) const
