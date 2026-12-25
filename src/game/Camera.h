@@ -30,6 +30,7 @@ class WorldObject;
 class UpdateData;
 class WorldPacket;
 class Player;
+class Map;
 
 /// Camera - object-receiver. Receives broadcast packets from nearby worldobjects, object visibility changes and sends them to client
 class Camera
