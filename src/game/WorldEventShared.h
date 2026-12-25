@@ -224,7 +224,7 @@ namespace WorldEventShared
     struct HelpAnswer
     {
         std::uint32_t coming = 0;           // said yes
-        std::uint32_t there = 0;            // of those, alive within 60 yd of the place
+        std::uint32_t there = 0;            // of those, alive within 60 yd of the gather point or the place
     };
 
     class HelpRequests
