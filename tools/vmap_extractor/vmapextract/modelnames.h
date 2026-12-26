@@ -1,0 +1,45 @@
+/*
+ * This file is part of the CMaNGOS Project. See AUTHORS file for Copyright information
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ */
+
+#ifndef MODELNAMES_H
+#define MODELNAMES_H
+
+#include <string>
+
+// Which server file holds which client model. A model is known by its full path in the client, because the client has
+// different models with the same file name in different folders.
+// The first model with a file name gets that plain name; a later one gets its folder and a code made from its path
+// added ("Farm~Human_Farm~Cd7F91Cb.wmo"). So the names depend on the order of extraction, which is always the same:
+// buildings archive by archive, then small objects map by map, then the models of GameObjectDisplayInfo.dbc.
+
+// Furniture set of a building. For now every building is written once, with the furniture of all its sets.
+int const ALL_SETS = -1;
+
+// The path the client opens: backslashes, and .m2 for the .mdx that the map files say.
+std::string ModelPath(std::string const& path);
+
+// False if this model did not come by yet.
+bool FindModelName(std::string const& path, int set, std::string& name);
+
+// A server file name that no other model has. It is taken once SetModelName is called with it.
+std::string FreeModelName(std::string const& path, int set);
+void SetModelName(std::string const& path, int set, std::string const& name);
+
+void PrintModelNames();
+
+#endif

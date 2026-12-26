@@ -56,13 +56,16 @@ extern const char* szRawVMAPMagic;                          // vmap magic string
 bool FileExists(const char* file);
 void strToLower(char* str);
 
-bool ExtractSingleWmo(std::string& fname);
+/* Writes the model unless that is done already, and stores the name of its server file in name.
+ * @param path = full path of the model in the client
+ * @return false: the client has no such model, or not a whole one
+ */
+bool ExtractSingleWmo(std::string const& path, std::string& name);
 
-/* @param origPath = original path of the model, cleaned with fixnamen and fixname2
- * @param fixedName = will store the translated name (if changed)
+/* The same for a small object.
  * @param failedPaths = Set to collect errors
  */
-bool ExtractSingleModel(std::string& origPath, std::string& fixedName, StringSet& failedPaths);
+bool ExtractSingleModel(std::string const& path, std::string& name, StringSet& failedPaths);
 
 void ExtractGameobjectModels();
 

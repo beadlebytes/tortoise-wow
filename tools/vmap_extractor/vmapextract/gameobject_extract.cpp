@@ -1,39 +1,31 @@
 #include "model.h"
 #include "dbcfile.h"
 #include "adtfile.h"
+#include "modelnames.h"
 #include "vmapexport.h"
 
 #include <algorithm>
 #include <stdio.h>
 
-bool ExtractSingleModel(std::string& origPath, std::string& fixedName, StringSet& failedPaths)
+bool ExtractSingleModel(std::string const& path, std::string& name, StringSet& failedPaths)
 {
-    char const* ext = GetExtension(GetPlainName(origPath.c_str()));
-
-    // < 3.1.0 ADT MMDX section store filename.mdx filenames for corresponded .m2 file
-    if (!strcmp(ext, ".mdx"))
-    {
-        // replace .mdx -> .m2
-        origPath.erase(origPath.length() - 2, 2);
-        origPath.append("2");
-    }
-    // >= 3.1.0 ADT MMDX section store filename.m2 filenames for corresponded .m2 file
-    // nothing do
-
-    fixedName = GetPlainName(origPath.c_str());
-
-    std::string output(szWorkDirWmo);                       // Stores output filename (possible changed)
-    output += "/";
-    output += fixedName;
-
-    if (FileExists(output.c_str()))
+    if (FindModelName(path, ALL_SETS, name))
         return true;
 
-    Model mdl(origPath);                                    // Possible changed fname
+    std::string clientPath = ModelPath(path);
+    Model mdl(clientPath);
     if (!mdl.open(failedPaths))
+    {
+        name = GetPlainName(clientPath.c_str());
+        return false;
+    }
+
+    name = FreeModelName(path, ALL_SETS);
+    if (!mdl.ConvertToVMAPModel((std::string(szWorkDirWmo) + "/" + name).c_str()))
         return false;
 
-    return mdl.ConvertToVMAPModel(output.c_str());
+    SetModelName(path, ALL_SETS, name);
+    return true;
 }
 
 void ExtractGameobjectModels()
@@ -71,10 +63,11 @@ void ExtractGameobjectModels()
 
         //strToLower(ch_ext);
 
+        std::string fixedName;
         bool result = false;
         if (!strcmp(ch_ext, ".wmo"))
         {
-            result = ExtractSingleWmo(path);
+            result = ExtractSingleWmo(path, fixedName);
         }
         else if (!strcmp(ch_ext, ".mdl"))
         {
@@ -83,17 +76,16 @@ void ExtractGameobjectModels()
         }
         else //if (!strcmp(ch_ext, ".mdx") || !strcmp(ch_ext, ".m2"))
         {
-            std::string fixedName;
             result = ExtractSingleModel(path, fixedName, failedPaths);
         }
 
         if (result)
         {
             uint32 displayId = it->getUInt(0);
-            uint32 path_length = strlen(name);
+            uint32 path_length = fixedName.length();
             fwrite(&displayId, sizeof(uint32), 1, model_list);
             fwrite(&path_length, sizeof(uint32), 1, model_list);
-            fwrite(name, sizeof(char), path_length, model_list);
+            fwrite(fixedName.c_str(), sizeof(char), path_length, model_list);
         }
     }
 

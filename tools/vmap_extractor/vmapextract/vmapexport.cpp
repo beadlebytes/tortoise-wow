@@ -48,6 +48,7 @@
 #include "mpq_libmpq04.h"
 
 #include "vmapexport.h"
+#include "modelnames.h"
 
 //------------------------------------------------------------------------------
 // Defines
@@ -167,7 +168,10 @@ bool ExtractWmo()
         for (vector<string>::iterator fname = filelist.begin(); fname != filelist.end() && success; ++fname)
         {
             if (fname->find(".wmo") != string::npos)
-                success = ExtractSingleWmo(*fname);
+            {
+                std::string name;
+                ExtractSingleWmo(*fname, name);
+            }
         }
     }
 
@@ -197,17 +201,14 @@ void FixZepp(WMOGroup& g)
         ZeppFixVect(g.MOVT + 3 * i);
 }
 
-bool ExtractSingleWmo(std::string& fname)
+bool ExtractSingleWmo(std::string const& path, std::string& name)
 {
+    if (FindModelName(path, ALL_SETS, name))
+        return true;
+
     // Copy files from archive
-
-    char szLocalFile[1024];
+    std::string fname = ModelPath(path);
     const char* plain_name = GetPlainName(fname.c_str());
-    sprintf(szLocalFile, "%s/%s", szWorkDirWmo, plain_name);
-    fixnamen(szLocalFile, strlen(szLocalFile));
-
-    //if (FileExists(szLocalFile))
-    //    return true;
 
     int p = 0;
     //Select root wmo files
@@ -225,7 +226,7 @@ bool ExtractSingleWmo(std::string& fname)
     }
 
     if (p == 3)
-        return true;
+        return false;
 
     bool file_ok = true;
     std::cout << "Extracting " << fname << std::endl;
@@ -233,22 +234,16 @@ bool ExtractSingleWmo(std::string& fname)
     if (!froot.open())
     {
         printf("Couldn't open RootWmo!!!\n");
-        return true;
+        return false;
     }
 
-	if (FILE* h = fopen(szLocalFile, "rb"))
-	{
-		fclose(h);
-
-        // already exported
-        return true;
-	}
-
-    FILE* output = fopen(szLocalFile, "wb");
+    name = FreeModelName(path, ALL_SETS);
+    std::string const localFile = std::string(szWorkDirWmo) + "/" + name;
+    FILE* output = fopen(localFile.c_str(), "wb");
     if (!output)
     {
-        printf("couldn't open %s for writing!\n", szLocalFile);
-        return false;
+        printf("ERROR: couldn't open %s for writing!\n", localFile.c_str());
+        exit(1);
     }
 
     froot.ConvertToVMAPRootWmo(output);
@@ -274,7 +269,7 @@ bool ExtractSingleWmo(std::string& fname)
                 break;
             }
 
-            if (strcmp(szLocalFile, "./Buildings/Transport_Zeppelin.wmo") == 0)
+            if (localFile == "./Buildings/Transport_Zeppelin.wmo")
                 FixZepp(fgroup);
 
             Wmo_nVertices += fgroup.ConvertToVMAPGroupWmo(output, &froot, preciseVectorData);
@@ -287,7 +282,13 @@ bool ExtractSingleWmo(std::string& fname)
 
     // Delete the extracted file in the case of an error
     if (!file_ok)
-        remove(szLocalFile);
+    {
+        remove(localFile.c_str());
+        name.clear();
+        return false;
+    }
+
+    SetModelName(path, ALL_SETS, name);
     return true;
 }
 
@@ -533,6 +534,7 @@ int main(int argc, char** argv)
         //nError = ERROR_SUCCESS;
         // Extract models, listed in DameObjectDisplayInfo.dbc
         ExtractGameobjectModels();
+        PrintModelNames();
     }
 
     printf("\n");

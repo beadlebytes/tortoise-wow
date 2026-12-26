@@ -167,12 +167,8 @@ bool ADTFile::init(uint32 map_num, uint32 tileX, uint32 tileY, StringSet& failed
                 WmoInstansName = new string[size];
                 while (p < buf + size)
                 {
-                    string path(p);
-                    char* s = GetPlainName(p);
-                    fixnamen(s, strlen(s));
-                    fixname2(s, strlen(s));
+                    ExtractSingleWmo(p, WmoInstansName[q++]);
                     p = p + strlen(p) + 1;
-                    WmoInstansName[q++] = s;
                 }
                 delete[] buf;
             }

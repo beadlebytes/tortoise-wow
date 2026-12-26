@@ -21,15 +21,6 @@
 #include "adtfile.h"
 #include <cstdio>
 
-char* wdtGetPlainName(char* FileName)
-{
-    char* szTemp;
-
-    if ((szTemp = strrchr(FileName, '\\')) != NULL)
-        FileName = szTemp + 1;
-    return FileName;
-}
-
 WDTFile::WDTFile(char* file_name, char* file_name1): WDT(file_name)
 {
     filename.append(file_name1, strlen(file_name1));
@@ -80,11 +71,8 @@ bool WDTFile::init(char* map_id, unsigned int mapID)
                 gWmoInstansName = new string[size];
                 while (p < buf + size)
                 {
-                    string path(p);
-                    char* s = wdtGetPlainName(p);
-                    fixnamen(s, strlen(s));
+                    ExtractSingleWmo(p, gWmoInstansName[q++]);
                     p = p + strlen(p) + 1;
-                    gWmoInstansName[q++] = s;
                 }
                 delete[] buf;
             }
