@@ -16,6 +16,7 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
+#include <filesystem>
 #include <string>
 #include <iostream>
 #ifdef WIN32
@@ -52,6 +53,13 @@ int main(int argc, char* argv[])
     }
 
     std::cout << "using " << src << " as source directory and writing output to " << dest << std::endl;
+
+    std::error_code folderError;
+    if (!std::filesystem::is_empty(dest, folderError) || folderError)
+    {
+        std::cout << "ERROR: " << dest << " is missing or not empty, old files would be mixed in" << std::endl;
+        return 1;
+    }
 
     VMAP::TileAssembler* ta = new VMAP::TileAssembler(src, dest);
 

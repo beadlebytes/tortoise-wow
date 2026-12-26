@@ -286,13 +286,13 @@ bool TileAssembler::readMapSpawns()
     while (!feof(dirf))
     {
         // read mapID, tileX, tileY, Flags, adtID, ID, Pos, Rot, Scale, Bound_lo, Bound_hi, name
-        uint32 check = fread(&mapID, sizeof(uint32), 1, dirf);
+        size_t check = fread(&mapID, 1, sizeof(uint32), dirf);
         if (check == 0) // EoF...
             break;
 
-        check += fread(&tileX, sizeof(uint32), 1, dirf);
-        check += fread(&tileY, sizeof(uint32), 1, dirf);
-        if (check != 3 || !ModelSpawn::readFromFile(dirf, spawn))
+        check += fread(&tileX, 1, sizeof(uint32), dirf);
+        check += fread(&tileY, 1, sizeof(uint32), dirf);
+        if (check != 3 * sizeof(uint32) || !ModelSpawn::readFromFile(dirf, spawn))
         {
             printf("ERROR: %s ends in the middle of a placement\n", fname.c_str());
             fclose(dirf);
@@ -331,6 +331,12 @@ bool TileAssembler::readMapSpawns()
 
     bool success = (ferror(dirf) == 0);
     fclose(dirf);
+
+    if (mapData.empty())
+    {
+        printf("ERROR: %s has no placements\n", fname.c_str());
+        return false;
+    }
 
     for (auto& perMap : numberTaken)
     {

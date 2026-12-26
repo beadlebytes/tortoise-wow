@@ -409,58 +409,22 @@ int WMOGroup::ConvertToVMAPGroupWmo(FILE* output, WMORoot* rootWMO, bool pPrecis
         uint32 nBaseIndexes = nTriangles * 3;
         uint32 nIdexes = nBaseIndexes + doodadsTriangleIndicesCount;
 
-        if (fwrite("INDX", 4, 1, output) != 1)
-        {
-            printf("Error while writing file nbraches ID");
-            exit(0);
-        }
+        fwrite("INDX", 4, 1, output);
         int wsize = sizeof(uint32) + sizeof(unsigned short) * nIdexes;
-        if (fwrite(&wsize, sizeof(int), 1, output) != 1)
-        {
-            printf("Error while writing file wsize");
-            exit(0);
-        }
-        if (fwrite(&nIdexes, sizeof(uint32), 1, output) != 1)
-        {
-            printf("Error while writing file nIndexes");
-            exit(0);
-        }
+        fwrite(&wsize, sizeof(int), 1, output);
+        fwrite(&nIdexes, sizeof(uint32), 1, output);
         if (nBaseIndexes > 0)
-        {
-            if (fwrite(MOVI, sizeof(unsigned short), nBaseIndexes, output) != nBaseIndexes)
-            {
-                printf("Error while writing file indexarray");
-                exit(0);
-            }
-        }
+            fwrite(MOVI, sizeof(unsigned short), nBaseIndexes, output);
         if (doodadsTriangleIndicesCount > 0)
             WriteDoodadsTriangles(output, nVertices);
 
-        if (fwrite("VERT", 4, 1, output) != 1)
-        {
-            printf("Error while writing file nbraches ID");
-            exit(0);
-        }
+        fwrite("VERT", 4, 1, output);
         int nVectors = nVertices + doodadsVerticesCount;
         wsize = sizeof(int) + sizeof(float) * 3 * nVectors;
-        if (fwrite(&wsize, sizeof(int), 1, output) != 1)
-        {
-            printf("Error while writing file wsize");
-            exit(0);
-        }
-        if (fwrite(&nVectors, sizeof(int), 1, output) != 1)
-        {
-            printf("Error while writing file nVertices");
-            exit(0);
-        }
+        fwrite(&wsize, sizeof(int), 1, output);
+        fwrite(&nVectors, sizeof(int), 1, output);
         if (nVertices > 0)
-        {
-            if (fwrite(MOVT, sizeof(float) * 3, nVertices, output) != nVertices)
-            {
-                printf("Error while writing file vectors");
-                exit(0);
-            }
-        }
+            fwrite(MOVT, sizeof(float) * 3, nVertices, output);
         if (doodadsVerticesCount > 0)
             WriteDoodadsVertices(output);
 
