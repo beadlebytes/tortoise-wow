@@ -95,6 +95,7 @@ static bool addSpan(rcHeightfield& hf, const int x, const int y,
 	s->smin = smin;
 	s->smax = smax;
 	s->area = area;
+	s->own = area;
 	s->floor = smax;
 	s->next = 0;
 	
@@ -133,7 +134,8 @@ static bool addSpan(rcHeightfield& hf, const int x, const int y,
 			
 			// Merge flags.
 			if (rcAbs((int)s->smax - (int)cur->smax) <= flagMergeThr)
-				s->area = rcMax(s->area, cur->area);
+				s->own = rcMax(s->own, cur->own);
+			s->area = s->own;
 			
 			// Keep real floor just under a non-walkable edge. The distance counts from the
 			// floor itself, not from the last merge, so stacked pieces can't lift it up a wall.
@@ -142,8 +144,8 @@ static bool addSpan(rcHeightfield& hf, const int x, const int y,
 				const bool curCounts = cur->area != RC_NULL_AREA && (int)s->smax - (int)cur->floor <= hf.floorUnderEdge;
 				const bool newCounts = newArea != RC_NULL_AREA && (int)s->smax - (int)newFloor <= hf.floorUnderEdge;
 				// Only gives floor back: a top that is walkable itself keeps its own area.
-				if (curCounts && s->area == RC_NULL_AREA)
-					s->area = cur->area;
+				if (s->own == RC_NULL_AREA)
+					s->area = rcMax(curCounts ? cur->area : RC_NULL_AREA, newCounts ? newArea : RC_NULL_AREA);
 				if (curCounts && newCounts)
 					s->floor = rcMax(newFloor, cur->floor);
 				else if (curCounts || newArea == RC_NULL_AREA)

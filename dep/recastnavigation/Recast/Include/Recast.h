@@ -278,6 +278,7 @@ struct rcSpan
 	unsigned int smin : RC_SPAN_HEIGHT_BITS; ///< The lower limit of the span. [Limit: < #smax]
 	unsigned int smax : RC_SPAN_HEIGHT_BITS; ///< The upper limit of the span. [Limit: <= #RC_SPAN_MAX_HEIGHT]
 	unsigned char area;                      ///< The area id assigned to the span.
+	unsigned char own;                       ///< The area id without rcHeightfield::floorUnderEdge. Only used while spans are added.
 	unsigned short floor;                    ///< Top of the walkable surface that gave the span its area. Only valid if #area is walkable.
 	rcSpan* next;                            ///< The next span higher up in column.
 };
