@@ -24,7 +24,7 @@
 namespace VMAP
 {
     const char VMAP_MAGIC[] = "VMAP_6.0";    // Used in final vmap files
-    const char RAW_VMAP_MAGIC[] = "VMAP005"; // Used in extracted vmap files with raw data
+    const char RAW_VMAP_MAGIC[] = "VMAP006"; // Used in extracted vmap files with raw data
     const char GAMEOBJECT_MODELS[] = "temp_gameobject_models";
 
     // defined in TileAssembler.cpp currently...

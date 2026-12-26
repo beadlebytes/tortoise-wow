@@ -32,7 +32,7 @@
 using namespace std;
 extern uint16* LiqType;
 
-WMORoot::WMORoot(std::string& filename) : filename(filename), modelis(NULL)
+WMORoot::WMORoot(std::string& filename) : bbcorn1(), bbcorn2(), filename(filename), modelis(NULL)
 {
 }
 
@@ -235,6 +235,8 @@ bool WMORoot::ConvertToVMAPRootWmo(FILE* pOutfile)
     fwrite(&nVectors, sizeof(nVectors), 1, pOutfile); // will be filled later
     fwrite(&nGroups, 4, 1, pOutfile);
     fwrite(&RootWMOID, 4, 1, pOutfile);
+    fwrite(bbcorn1, sizeof(float), 3, pOutfile);
+    fwrite(bbcorn2, sizeof(float), 3, pOutfile);
     return true;
 }
 

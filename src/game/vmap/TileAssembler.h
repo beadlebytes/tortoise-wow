@@ -83,6 +83,7 @@ namespace VMAP
     struct WorldModel_Raw
     {
         uint32 RootWMOID;
+        G3D::AABox bounds;                                  // from the client's file, only for buildings
         std::vector<GroupModel_Raw> groupsArray;
 
         bool Read(const char* path);
@@ -95,6 +96,7 @@ namespace VMAP
             std::string iSrcDir;
             MapData mapData;
             std::set<std::string> spawnedModelFiles;
+            std::map<std::string, G3D::AABox> buildingBounds;
 
         public:
             TileAssembler(std::string const& pSrcDirName, std::string const& pDestDirName);
@@ -103,6 +105,7 @@ namespace VMAP
             bool convertWorld2();
             bool readMapSpawns();
             bool calculateTransformedBound(ModelSpawn& spawn);
+            bool calculateBuildingBound(ModelSpawn& spawn);
 
             bool exportGameobjectModels();
             bool convertRawFile(std::string const& pModelFilename);

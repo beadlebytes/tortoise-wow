@@ -80,7 +80,7 @@ bool preciseVectorData = false;
 
 //static const char * szWorkDirMaps = ".\\Maps";
 const char* szWorkDirWmo = "./Buildings";
-const char* szRawVMAPMagic = "VMAP005";
+const char* szRawVMAPMagic = "VMAP006";
 
 // Local testing functions
 
@@ -271,12 +271,19 @@ bool ExtractSingleWmo(std::string const& path, int set, std::string& name)
     if (!output)
         Fatal("could not open %s for writing", localFile.c_str());
 
-    froot.ConvertToVMAPRootWmo(output);
-    int Wmo_nVertices = 0;
     // by full path: World\\wmo\\transports\\zeppelin has another model with the same file name, and that one is right as it is
     std::string lowerPath(fname);
     strToLower(&lowerPath[0]);
     bool const turnZeppelin = lowerPath == "world\\wmo\\transports\\transport_zeppelin\\transport_zeppelin.wmo";
+    if (turnZeppelin)
+    {
+        ZeppFixVect(froot.bbcorn1);
+        ZeppFixVect(froot.bbcorn2);
+        for (int i = 0; i < 2; ++i)                         // half a turn swaps low and high
+            std::swap(froot.bbcorn1[i], froot.bbcorn2[i]);
+    }
+    froot.ConvertToVMAPRootWmo(output);
+    int Wmo_nVertices = 0;
     //printf("root has %d groups\n", froot->nGroups);
     if (froot.nGroups != 0)
     {

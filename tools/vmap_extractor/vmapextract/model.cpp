@@ -107,7 +107,9 @@ void Model::ConvertToVMAPModel(const char* outfilename)
     fwrite(&nVertices, sizeof(int), 1, output);
     uint32 nofgroups = 1;
     fwrite(&nofgroups, sizeof(uint32), 1, output);
-    fwrite(N, 4 * 3, 1, output); // rootwmoid, flags, groupid
+    fwrite(N, 4, 1, output); // rootwmoid
+    fwrite(N, sizeof(float), 3 * 2, output); // box of the whole model, only for buildings
+    fwrite(N, 4 * 2, 1, output); // flags, groupid
     fwrite(N, sizeof(float), 3 * 2, output); //bbox, only needed for WMO currently
     fwrite(N, 4, 1, output); // liquidflags
     fwrite("GRP ", 4, 1, output);

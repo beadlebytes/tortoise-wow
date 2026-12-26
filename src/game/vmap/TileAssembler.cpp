@@ -101,29 +101,15 @@ bool TileAssembler::convertWorld2()
         for (entry = map_iter->second->UniqueEntries.begin(); entry != map_iter->second->UniqueEntries.end(); ++entry)
         {
             // M2 models don't have a bound set in WDT/ADT placement data, i still think they're not used for LoS at all on retail
-            if (entry->second.flags & MOD_M2)
+            if (!(entry->second.flags & MOD_M2 ? calculateTransformedBound(entry->second) : calculateBuildingBound(entry->second)))
             {
-                if (!calculateTransformedBound(entry->second))
-                {
-                    printf("ERROR: map %u, number %u: the model %s could not be used\n", map_iter->first, entry->first, entry->second.name.c_str());
-                    return false;
-                }
-            }
-            else if (entry->second.flags & MOD_WORLDSPAWN) // WMO maps and terrain maps use different origin, so we need to adapt :/
-            {
-                // TODO: remove extractor hack and uncomment below line:
-                // entry->second.iPos += Vector3(533.33333f*32, 533.33333f*32, 0.f);
-                entry->second.iBound = entry->second.iBound + Vector3(533.33333f * 32, 533.33333f * 32, 0.f);
+                printf("ERROR: map %u, number %u: the model %s could not be used\n", map_iter->first, entry->first, entry->second.name.c_str());
+                return false;
             }
 
             Vector3 const& lo = entry->second.iBound.low();
             Vector3 const& hi = entry->second.iBound.high();
-            bool const empty = lo == hi;
-            // the client's own map files give a few buildings a box without a size: those stay as the client has them
-            if (empty && !(entry->second.flags & MOD_M2))
-                printf("WARNING: map %u, number %u: %s has a box without a size in the client's map file, so nothing will ever hit it\n",
-                    map_iter->first, entry->first, entry->second.name.c_str());
-            else if (empty || !isGoodBox(entry->second.iBound))
+            if (lo == hi || !isGoodBox(entry->second.iBound))
             {
                 printf("ERROR: map %u, number %u: the box of %s is empty, upside down or not a number: %f %f %f to %f %f %f\n",
                     map_iter->first, entry->first, entry->second.name.c_str(), lo.x, lo.y, lo.z, hi.x, hi.y, hi.z);
@@ -408,6 +394,47 @@ bool TileAssembler::calculateTransformedBound(ModelSpawn& spawn)
     return true;
 }
 
+// The box in the client's map file only tells the client when to load the building: a few have no size there and others leave
+// walls out. The client then works out the box that it tests against from the model's own box, and so do we.
+bool TileAssembler::calculateBuildingBound(ModelSpawn& spawn)
+{
+    std::map<std::string, AABox>::iterator known = buildingBounds.find(spawn.name);
+    if (known == buildingBounds.end())
+    {
+        WorldModel_Raw raw_model;
+        if (!raw_model.Read((iSrcDir + "/" + spawn.name).c_str()))
+            return false;
+        // the corners below would turn an upside down box into a good one
+        if (!isGoodBox(raw_model.bounds))
+        {
+            printf("ERROR: the box in the model %s is upside down or not a number\n", spawn.name.c_str());
+            return false;
+        }
+        known = buildingBounds.insert(pair<std::string, AABox>(spawn.name, raw_model.bounds)).first;
+    }
+
+    ModelPosition modelPosition;
+    modelPosition.iDir = spawn.iRot;
+    modelPosition.iScale = spawn.iScale;
+    modelPosition.init();
+
+    AABox const& box = known->second;
+    AABox placed;
+    for (int i = 0; i < 8; ++i)
+    {
+        Vector3 const corner = modelPosition.transform(Vector3(i & 1 ? box.high().x : box.low().x,
+            i & 2 ? box.high().y : box.low().y, i & 4 ? box.high().z : box.low().z));
+        if (i)
+            placed.merge(corner);
+        else
+            placed = AABox(corner, corner);
+    }
+
+    spawn.iBound = placed + spawn.iPos;
+    spawn.flags |= MOD_HAS_BOUND;
+    return true;
+}
+
 struct WMOLiquidHeader
 {
     int xverts, yverts, xtiles, ytiles;
@@ -662,6 +689,11 @@ bool WorldModel_Raw::Read(const char* path)
     uint32 groups;
     READ_OR_RETURN(&groups, sizeof(uint32));
     READ_OR_RETURN(&RootWMOID, sizeof(uint32));
+
+    Vector3 low, high;
+    READ_OR_RETURN(&low, sizeof(Vector3));
+    READ_OR_RETURN(&high, sizeof(Vector3));
+    bounds = AABox(low, high);
 
     groupsArray.resize(groups);
 
