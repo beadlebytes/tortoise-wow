@@ -58,6 +58,7 @@
 #include "InstanceData.h"
 #include "PathFinder.h"
 #include "MoveSplineInit.h"
+#include "HiddenPath.h"
 #include "MoveSpline.h"
 #include "packet_builder.h"
 #include "Chat.h"
@@ -11483,7 +11484,8 @@ void Unit::UpdateSplineMovement(uint32 t_diff)
 
     if (arrived)
         DisableSpline();
-    else if (!movespline->isCyclic() && movespline->getLastPointSent() >= 0 && movespline->getLastPointSent() < (movespline->currentPathIdx() + 3))
+    else if (!movespline->isCyclic() && movespline->getLastPointSent() >= 0 && movespline->getLastPointSent() < (movespline->currentPathIdx() + 3) &&
+        !Movement::IsPathHidden(*this, movespline->GetMovementOrigin(), Movement::PathPart::Rest))
     {
         WorldPacket data(SMSG_MONSTER_MOVE, 64);
         data << GetPackGUID();

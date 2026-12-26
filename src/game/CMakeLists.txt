@@ -368,6 +368,7 @@ set (game_SRCS
     Movement/WaypointMovementGenerator.h
     Movement/spline/MoveSpline.h
     Movement/spline/MoveSplineFlag.h
+    Movement/spline/HiddenPath.h
     Movement/spline/MoveSplineInit.h
     Movement/spline/MoveSplineInitArgs.h
     Movement/spline/packet_builder.h

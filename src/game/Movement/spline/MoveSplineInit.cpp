@@ -17,6 +17,7 @@
  */
 
 #include "MoveSplineInit.h"
+#include "HiddenPath.h"
 #include "MoveSpline.h"
 #include "packet_builder.h"
 #include "Unit.h"
@@ -144,6 +145,9 @@ int32 MoveSplineInit::Launch()
         unit.GetTransport()->RemovePassenger(&unit);
     if (newTransport && unit.GetTransport() != newTransport)
         newTransport->AddPassenger(&unit);
+
+    if (IsPathHidden(unit, movementType, args.flags.done ? PathPart::Stop : PathPart::Path))
+        return move_spline.Duration();
 
     // Stop packet
     if (args.flags.done)
