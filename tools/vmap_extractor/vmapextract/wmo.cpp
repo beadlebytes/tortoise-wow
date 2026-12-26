@@ -322,7 +322,7 @@ bool WMOGroup::open()
         else if (!strcmp(fourcc, "MLIQ"))
         {
             liquflags |= 1;
-            hlq = new WMOLiquidHeader;
+            hlq = new WMOLiquidHeader(); // cleared: the file fills 30 of its 32 bytes, and all 32 are written out
             f.read(hlq, 0x1E);
             LiquEx_size = sizeof(WMOLiquidVert) * hlq->xverts * hlq->yverts;
             LiquEx = new WMOLiquidVert[hlq->xverts * hlq->yverts];
