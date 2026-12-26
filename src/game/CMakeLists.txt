@@ -325,6 +325,7 @@ set (game_SRCS
     Handlers/LFGHandler.h
     LFG/LFGMgr.h
     LFT/LFTMgr.h
+    LFT/LFTOfferRules.h
     Mail/Mail.h
     Mail/MassMailMgr.h
     Maps/Cell.h

@@ -179,6 +179,7 @@ class LFTManager
         void TryMakeOffers();
         bool TryBuildOfferForInstance(std::string const& instance);
         bool CompleteOffer(uint32 offerId);
+        Group* PartyOf(ObjectGuid const& guid) const; // the group it stands in now; none for a player who is not in the world
         bool AddPlayerToGroup(Group*& group, ObjectGuid const& leaderGuid, ObjectGuid const& memberGuid);
 
         void EnsureListingsLoaded();

@@ -1,5 +1,6 @@
 #include "ScriptMgr.h"
 #include "LFTMgr.h"
+#include "LFTOfferRules.h"
 
 #include "Group.h"
 #include "ObjectMgr.h"
@@ -410,8 +411,11 @@ bool LFTManager::TryBuildOfferForInstance(std::string const& instance)
         if (m_playerOffers.find(seed->first) != m_playerOffers.end() || !HasInstance(seed->second.instances, instance))
             continue;
 
+        // An offer has room for one party that exists already: the seed's own, else the first one taken in.
+        Group const* party = PartyOf(seedGuid);
+
         // A bot on its own has nobody of the other side to gain.
-        if (!ownSideOnly && seed->second.queueLeaderGuid.IsEmpty())
+        if (!ownSideOnly && !party)
         {
             Player* seedPlayer = GetPlayer(seedGuid);
             if (!seedPlayer || !seedPlayer->GetSession()->HasNetworkTransport())
@@ -459,6 +463,7 @@ bool LFTManager::TryBuildOfferForInstance(std::string const& instance)
             uint8 blockTanks = tanks;
             uint8 blockHealers = healers;
             uint8 blockDamage = damage;
+            Group const* blockParty = party;
             bool blockFits = true;
 
             for (ObjectGuid const& guid : block)
@@ -475,6 +480,15 @@ bool LFTManager::TryBuildOfferForInstance(std::string const& instance)
                     blockFits = false;
                     break;
                 }
+
+                Group const* const ownParty = PartyOf(guid);
+                if (!LFTOfferRules::FitsParty(blockParty, ownParty))
+                {
+                    blockFits = false;
+                    break;
+                }
+                if (ownParty)
+                    blockParty = ownParty;
 
                 uint8 role = PickRole(queued->second.roleMask, blockTanks, blockHealers, blockDamage);
                 if (!role)
@@ -504,6 +518,7 @@ bool LFTManager::TryBuildOfferForInstance(std::string const& instance)
             tanks = blockTanks;
             healers = blockHealers;
             damage = blockDamage;
+            party = blockParty;
         }
 
         if (tanks == 1 && healers == 1 && damage == 3 && selectedRoles.size() == 5)
@@ -547,36 +562,42 @@ bool LFTManager::CompleteOffer(uint32 offerId)
         return false;
 
     Offer offer = offerItr->second;
-    ObjectGuid leaderGuid;
-    for (std::map<ObjectGuid, uint8>::const_iterator itr = offer.roles.begin(); itr != offer.roles.end(); ++itr)
-    {
-        QueueMap::const_iterator queued = m_queue.find(itr->first);
-        if (queued != m_queue.end() && !queued->second.queueLeaderGuid.IsEmpty())
-        {
-            leaderGuid = queued->second.queueLeaderGuid;
-            break;
-        }
-    }
 
-    if (leaderGuid.IsEmpty())
-    {
-        for (std::map<ObjectGuid, uint8>::const_iterator itr = offer.roles.begin(); itr != offer.roles.end(); ++itr)
-        {
-            if (itr->second == LFT_ROLE_TANK)
-            {
-                leaderGuid = itr->first;
-                break;
-            }
-        }
-    }
-
-    if (leaderGuid.IsEmpty())
-        leaderGuid = offer.roles.begin()->first;
-
+    // A party in the offer takes the others in; without one the tank leads the new group.
     Group* group = nullptr;
-    for (std::map<ObjectGuid, uint8>::const_iterator itr = offer.roles.begin(); itr != offer.roles.end(); ++itr)
+    ObjectGuid leaderGuid = offer.roles.begin()->first;
+    for (std::pair<ObjectGuid const, uint8> const& entry : offer.roles)
     {
-        if (!AddPlayerToGroup(group, leaderGuid, itr->first))
+        if (entry.second == LFT_ROLE_TANK)
+            leaderGuid = entry.first;
+        if (!group)
+            group = PartyOf(entry.first);
+    }
+    if (group)
+        leaderGuid = group->GetLeaderGuid();
+
+    // Everybody is checked before anybody is added, so a refusal leaves no half-made group.
+    Player* leader = GetPlayer(leaderGuid);
+    bool possible = group ? !group->isRaidGroup() && !group->isBGGroup() : leader != nullptr;
+    size_t members = group ? group->GetMembersCount() : 0;
+    for (std::pair<ObjectGuid const, uint8> const& entry : offer.roles)
+    {
+        if (group && group->IsMember(entry.first))
+            continue;
+
+        ++members;
+        Player* player = GetPlayer(entry.first);
+        possible = possible && player && !player->GetGroup() && (!leader || player == leader || CanPlayersGroup(leader, player));
+    }
+    if (!possible || members > 5)
+    {
+        CancelOffer(offerId, false);
+        return false;
+    }
+
+    for (std::pair<ObjectGuid const, uint8> const& entry : offer.roles)
+    {
+        if (!AddPlayerToGroup(group, leaderGuid, entry.first))
         {
             CancelOffer(offerId, false);
             return false;
@@ -593,6 +614,12 @@ bool LFTManager::CompleteOffer(uint32 offerId)
 
     m_offers.erase(offerId);
     return true;
+}
+
+Group* LFTManager::PartyOf(ObjectGuid const& guid) const
+{
+    Player* player = GetPlayer(guid);
+    return player ? player->GetGroup() : nullptr;
 }
 
 bool LFTManager::AddPlayerToGroup(Group*& group, ObjectGuid const& leaderGuid, ObjectGuid const& memberGuid)
