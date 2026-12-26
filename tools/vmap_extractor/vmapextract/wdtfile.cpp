@@ -68,7 +68,7 @@ bool WDTFile::init(char* map_id, unsigned int mapID)
                 gWmoInstansName = new string[size];
                 while (p < buf + size)
                 {
-                    ExtractSingleWmo(p, gWmoInstansName[q++]);
+                    gWmoInstansName[q++] = p;                   // written by WMOInstance, which knows the furniture set
                     p = p + strlen(p) + 1;
                 }
                 delete[] buf;
@@ -89,7 +89,7 @@ bool WDTFile::init(char* map_id, unsigned int mapID)
                 {
                     int id;
                     WDT.read(&id, 4);
-                    WMOInstance inst(WDT, gWmoInstansName[id].c_str(), mapID, 65, 65, dirfile);
+                    WMOInstance inst(WDT, gWmoInstansName[id], mapID, 65, 65, dirfile);
                 }
                 delete[] gWmoInstansName;
             }

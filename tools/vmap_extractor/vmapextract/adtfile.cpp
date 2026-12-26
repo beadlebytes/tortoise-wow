@@ -157,7 +157,7 @@ bool ADTFile::init(uint32 map_num, uint32 tileX, uint32 tileY, StringSet& failed
                 WmoInstansName = new string[size];
                 while (p < buf + size)
                 {
-                    ExtractSingleWmo(p, WmoInstansName[q++]);
+                    WmoInstansName[q++] = p;                   // written by WMOInstance, which knows the furniture set
                     p = p + strlen(p) + 1;
                 }
                 delete[] buf;
@@ -187,7 +187,7 @@ bool ADTFile::init(uint32 map_num, uint32 tileX, uint32 tileY, StringSet& failed
                 {
                     uint32 id;
                     ADT.read(&id, 4);
-                    WMOInstance inst(ADT, WmoInstansName[id].c_str(), map_num, tileX, tileY, dirfile);
+                    WMOInstance inst(ADT, WmoInstansName[id], map_num, tileX, tileY, dirfile);
                 }
                 delete[] WmoInstansName;
             }

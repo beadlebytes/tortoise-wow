@@ -67,6 +67,14 @@ public:
 };
 
 
+struct WMODoodadSet
+{
+    char name[0x14]; // set name
+    uint32 start; // index of first doodad instance in this set
+    uint32 size; // number of doodad instances in this set
+    int unused; // unused? (always 0)
+};
+
 class WMORoot
 {
     public:
@@ -79,10 +87,12 @@ class WMORoot
         ~WMORoot();
 
         bool open();
+        // Drops the furniture that the client does not show with this set. False: the set adds nothing solid to the first one.
+        bool KeepFurniture(int set);
         bool ConvertToVMAPRootWmo(FILE* output);
         Model* GetDoodadModel(unsigned int i)
         {
-            if (i >= nModels)
+            if (i >= nModels || !modelis[i])
                 return NULL;
             return modelis[i]->model;
         }
@@ -90,6 +100,7 @@ class WMORoot
         std::string filename;
         char outfilename;
         std::vector<std::string> doodadModels;
+        std::vector<WMODoodadSet> doodadSets;
         WMOModelInstance** modelis;
 };
 
@@ -107,14 +118,6 @@ struct WMOLiquidVert
     uint16 unk1;
     uint16 unk2;
     float height;
-};
-
-struct WMODoodadSet
-{
-    char name[0x14]; // set name
-    int start; // index of first doodad instance in this set
-    uint32 size; // number of doodad instances in this set
-    int unused; // unused? (always 0)
 };
 
 class WMOGroup
@@ -175,7 +178,8 @@ class WMOInstance
         uint32 indx, id, d2, d3;
         int doodadset;
 
-        WMOInstance(MPQFile& f, const char* WmoInstName, uint32 mapID, uint32 tileX, uint32 tileY, FILE* pDirfile);
+        // path: of the building in the client; its file is written here if this furniture set did not come by yet
+        WMOInstance(MPQFile& f, std::string const& path, uint32 mapID, uint32 tileX, uint32 tileY, FILE* pDirfile);
 
         static void reset();
 };

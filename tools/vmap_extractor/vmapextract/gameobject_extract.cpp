@@ -9,20 +9,20 @@
 
 bool ExtractSingleModel(std::string const& path, std::string& name, StringSet& failedPaths)
 {
-    if (FindModelName(path, ALL_SETS, name))
+    if (FindModelName(path, DEFAULT_SET, name))
         return !name.empty();
 
     std::string clientPath = ModelPath(path);
     Model mdl(clientPath);
     if (!mdl.open(failedPaths))
     {
-        SetNothingToPlace(path, ALL_SETS);
+        SetNothingToPlace(path, DEFAULT_SET);
         return false;
     }
 
-    name = FreeModelName(path, ALL_SETS);
+    name = FreeModelName(path, DEFAULT_SET);
     mdl.ConvertToVMAPModel((std::string(szWorkDirWmo) + "/" + name).c_str());
-    SetModelName(path, ALL_SETS, name);
+    SetModelName(path, DEFAULT_SET, name);
     return true;
 }
 
@@ -65,7 +65,7 @@ void ExtractGameobjectModels()
         bool result = false;
         if (extension == ".wmo")
         {
-            result = ExtractSingleWmo(path, fixedName);
+            result = ExtractSingleWmo(path, DEFAULT_SET, fixedName);
         }
         else // .mdx, .mdl or .m2
         {

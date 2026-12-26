@@ -190,7 +190,7 @@ bool ExtractWmo()
             if (fname->find(".wmo") != string::npos)
             {
                 std::string name;
-                ExtractSingleWmo(*fname, name);
+                ExtractSingleWmo(*fname, DEFAULT_SET, name);
             }
         }
     }
@@ -221,10 +221,12 @@ void FixZepp(WMOGroup& g)
         ZeppFixVect(g.MOVT + 3 * i);
 }
 
-bool ExtractSingleWmo(std::string const& path, std::string& name)
+bool ExtractSingleWmo(std::string const& path, int set, std::string& name)
 {
-    if (FindModelName(path, ALL_SETS, name))
+    if (FindModelName(path, set, name))
         return !name.empty();
+    if (set != DEFAULT_SET && !ExtractSingleWmo(path, DEFAULT_SET, name))
+        return false;
 
     // Copy files from archive
     std::string fname = ModelPath(path);
@@ -254,11 +256,16 @@ bool ExtractSingleWmo(std::string const& path, std::string& name)
     if (!froot.open())
     {
         printf("Couldn't open RootWmo!!!\n");
-        SetNothingToPlace(path, ALL_SETS);
+        SetNothingToPlace(path, set);
         return false;
     }
+    if (!froot.KeepFurniture(set) && set != DEFAULT_SET)
+    {
+        SetSameAsDefault(path, set);                        // name has it already
+        return true;
+    }
 
-    name = FreeModelName(path, ALL_SETS);
+    name = FreeModelName(path, set);
     std::string const localFile = std::string(szWorkDirWmo) + "/" + name;
     FILE* output = fopen(localFile.c_str(), "wb");
     if (!output)
@@ -307,11 +314,11 @@ bool ExtractSingleWmo(std::string const& path, std::string& name)
     {
         remove(localFile.c_str());
         name.clear();
-        SetNothingToPlace(path, ALL_SETS);
+        SetNothingToPlace(path, set);
         return false;
     }
 
-    SetModelName(path, ALL_SETS, name);
+    SetModelName(path, set, name);
     return true;
 }
 

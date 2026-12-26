@@ -126,7 +126,7 @@ bool WMORoot::open()
             {
                 WMODoodadSet dds;
                 f.read(&dds, 32);
-                //doodadsets.push_back(dds);
+                doodadSets.push_back(dds);
                 //printf("|%u %s\n", dds.unused, dds.name);
             }
         }
@@ -141,7 +141,7 @@ bool WMORoot::open()
             // coordinates in WMOs and models also have to be read as (X,Z,-Y) to work in my system. 
             // But then again, the ADT files have the "correct" order of coordinates. Weird.
             nModels = (int)size / 0x28;
-            modelis = new WMOModelInstance*[nModels];
+            modelis = new WMOModelInstance*[nModels]();
             //printf("Loading %u models spawn\n", nModels);
             for (size_t i=0; i<nModels; i++)
             {
@@ -198,6 +198,32 @@ bool WMORoot::open()
     }
     f.close();
     return true;
+}
+
+bool WMORoot::KeepFurniture(int set)
+{
+    if (!modelis)
+        return false;
+
+    auto const isIn = [this](size_t number, uint32 i)
+    {
+        return number < doodadSets.size() && i >= doodadSets[number].start && i - doodadSets[number].start < doodadSets[number].size;
+    };
+
+    bool adds = false;
+    for (uint32 i = 0; i < nModels; ++i)
+    {
+        if (!modelis[i] || !modelis[i]->model || isIn(DEFAULT_SET, i))
+            continue;
+        if (isIn(set, i))
+            adds = true;
+        else
+        {
+            delete modelis[i]->model;
+            modelis[i]->model = NULL;
+        }
+    }
+    return adds;
 }
 
 bool WMORoot::ConvertToVMAPRootWmo(FILE* pOutfile)
@@ -373,8 +399,7 @@ int WMOGroup::ConvertToVMAPGroupWmo(FILE* output, WMORoot* rootWMO, bool pPrecis
     fwrite(bbcorn2, sizeof(float), 3, output);
     fwrite(&liquflags, sizeof(uint32), 1, output);
 
-    // Handle doodads spawn on WMO
-    // TODO: Filter used doodads depending on WMO configuration.
+    // Handle doodads spawn on WMO, those left by WMORoot::KeepFurniture
     int doodadsVerticesCount = 0;
     int doodadsTriangleIndicesCount = 0;
     for (int i = 0; i < nDoodads; ++i)
@@ -598,7 +623,7 @@ WMOGroup::~WMOGroup()
     delete [] LiquBytes;
 }
 
-WMOInstance::WMOInstance(MPQFile& f, const char* WmoInstName, uint32 mapID, uint32 tileX, uint32 tileY, FILE* pDirfile)
+WMOInstance::WMOInstance(MPQFile& f, std::string const& path, uint32 mapID, uint32 tileX, uint32 tileY, FILE* pDirfile)
 {
     pos = Vec3D(0, 0, 0);
 
@@ -612,14 +637,19 @@ WMOInstance::WMOInstance(MPQFile& f, const char* WmoInstName, uint32 mapID, uint
     pos2 = Vec3D(ff[0], ff[1], ff[2]);
     f.read(ff, 12);
     pos3 = Vec3D(ff[0], ff[1], ff[2]);
-    f.read(&d2, 4);
+    uint16 fileFlags, set;
+    f.read(&fileFlags, 2);
+    f.read(&set, 2);
+    doodadset = set;
 
     uint16 trash, adtId;
     f.read(&adtId, 2);
     f.read(&trash, 2);
 
-    if (!*WmoInstName)                                      // nothing to place
+    std::string name;
+    if (!ExtractSingleWmo(path, doodadset, name))           // nothing to place
         return;
+    const char* WmoInstName = name.c_str();
 
     //-----------add_in _dir_file----------------
 

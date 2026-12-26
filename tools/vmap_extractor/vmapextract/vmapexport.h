@@ -64,9 +64,10 @@ void strToLower(char* str);
 
 /* Writes the model unless that is done already, and stores the name of its server file in name.
  * @param path = full path of the model in the client
+ * @param set = furniture set that the placement names; the file holds this one and the first one
  * @return false: nothing to place, name is empty; the client has no such model, or not a whole one, or it is not solid
  */
-bool ExtractSingleWmo(std::string const& path, std::string& name);
+bool ExtractSingleWmo(std::string const& path, int set, std::string& name);
 
 /* The same for a small object.
  * @param failedPaths = Set to collect errors

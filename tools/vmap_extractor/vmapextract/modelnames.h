@@ -24,11 +24,13 @@
 // Which server file holds which client model. A model is known by its full path in the client, because the client has
 // different models with the same file name in different folders.
 // The first model with a file name gets that plain name; a later one gets its folder and a code made from its path
-// added ("Farm~Human_Farm~Cd7F91Cb.wmo"). So the names depend on the order of extraction, which is always the same:
+// added ("Farm~Human_Farm~Cd7F91Cb.wmo"). A building placed with another furniture set than the first one has a file of its
+// own for it ("Farm~Set2.wmo"), unless that set adds nothing solid. So the names depend on the order of extraction, which is always the same:
 // buildings archive by archive, then small objects map by map, then the models of GameObjectDisplayInfo.dbc.
 
-// Furniture set of a building. For now every building is written once, with the furniture of all its sets.
-int const ALL_SETS = -1;
+// Furniture set of a building. The client always shows the first one, and also the one that the placement names.
+// Small objects and the models of GameObjectDisplayInfo.dbc have only this one.
+int const DEFAULT_SET = 0;
 
 // The path the client opens: backslashes, and .m2 for the .mdx or .mdl that the client files say.
 std::string ModelPath(std::string const& path);
@@ -38,9 +40,11 @@ std::string ModelPath(std::string const& path);
 bool FindModelName(std::string const& path, int set, std::string& name);
 
 // A server file name that no other model has. It is taken once SetModelName is called with it.
+// Of a building the default set must have its name first.
 std::string FreeModelName(std::string const& path, int set);
 void SetModelName(std::string const& path, int set, std::string const& name);
 void SetNothingToPlace(std::string const& path, int set);
+void SetSameAsDefault(std::string const& path, int set);    // this set adds nothing solid
 
 void PrintModelNames();
 
