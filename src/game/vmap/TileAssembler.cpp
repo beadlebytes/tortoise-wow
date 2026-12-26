@@ -207,6 +207,15 @@ bool TileAssembler::convertWorld2()
     return success;
 }
 
+// Neighbour tiles list the same thing twice, with small rounding differences, and in a few places a yard or three apart.
+// The client shows one of the two, so they are one thing here as well.
+static float const SAME_THING_YARDS = 5.0f;
+
+static bool isSameThing(ModelSpawn const& a, ModelSpawn const& b)
+{
+    return a.name == b.name && (a.iPos - b.iPos).squaredLength() < SAME_THING_YARDS * SAME_THING_YARDS;
+}
+
 bool TileAssembler::readMapSpawns()
 {
     std::string fname = iSrcDir + "/dir_bin";
@@ -220,6 +229,15 @@ bool TileAssembler::readMapSpawns()
     printf("Read coordinate mapping...\n");
     uint32 mapID = 0, tileX = 0, tileY = 0;
     ModelSpawn spawn;
+
+    // Turtle's new zones use placement numbers that old zones have already. Those things wait here until all numbers of the
+    // map are known, then they get a free one. Nothing but these files uses the number.
+    struct Renamed
+    {
+        ModelSpawn spawn;
+        std::set<uint32> tiles;
+    };
+    std::map<uint32, std::map<uint32, std::vector<Renamed>>> numberTaken;   // map, old number
 
     while (!feof(dirf))
     {
@@ -243,12 +261,49 @@ bool TileAssembler::readMapSpawns()
         else
             current = (*map_iter).second;
 
-        current->UniqueEntries.insert(pair<uint32, ModelSpawn>(spawn.ID, spawn));
-        current->TileEntries.insert(pair<uint32, uint32>(StaticMapTree::packTileID(tileX, tileY), spawn.ID));
+        uint32 const tileID = StaticMapTree::packTileID(tileX, tileY);
+        UniqueEntryMap::iterator first = current->UniqueEntries.insert(pair<uint32, ModelSpawn>(spawn.ID, spawn)).first;
+        if (isSameThing(first->second, spawn))
+        {
+            current->TileEntries.insert(pair<uint32, uint32>(tileID, spawn.ID));
+            continue;
+        }
+
+        std::vector<Renamed>& others = numberTaken[mapID][spawn.ID];
+        size_t i = 0;
+        while (i < others.size() && !isSameThing(others[i].spawn, spawn))
+            ++i;
+        if (i == others.size())
+        {
+            others.push_back(Renamed());
+            others[i].spawn = spawn;
+        }
+        others[i].tiles.insert(tileID);
     }
 
     bool success = (ferror(dirf) == 0);
     fclose(dirf);
+
+    for (auto& perMap : numberTaken)
+    {
+        MapSpawns* current = mapData[perMap.first];
+        uint32 freeNumber = 1, count = 0;
+        for (auto& perNumber : perMap.second)
+        {
+            for (Renamed& other : perNumber.second)
+            {
+                while (current->UniqueEntries.count(freeNumber))
+                    ++freeNumber;
+                other.spawn.ID = freeNumber;
+                current->UniqueEntries.insert(pair<uint32, ModelSpawn>(freeNumber, other.spawn));
+                for (uint32 tileID : other.tiles)
+                    current->TileEntries.insert(pair<uint32, uint32>(tileID, freeNumber));
+                ++count;
+            }
+        }
+        printf("Map %u: %u things had a placement number that was taken, they got a new one\n", perMap.first, count);
+    }
+
     return success;
 }
 
