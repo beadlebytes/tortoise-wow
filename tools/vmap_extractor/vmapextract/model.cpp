@@ -94,15 +94,12 @@ void Model::ScaleRotateTranslate(float scale, Vec3D rot, float w, Vec3D pos)
     }
 }
 
-bool Model::ConvertToVMAPModel(const char* outfilename)
+void Model::ConvertToVMAPModel(const char* outfilename)
 {
     int N[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     FILE* output = fopen(outfilename, "wb");
     if (!output)
-    {
-        printf("Can't create the output file '%s'\n", outfilename);
-        return false;
-    }
+        Fatal("could not open %s for writing", outfilename);
     fwrite(szRawVMAPMagic, 8, 1, output);
 
     uint32 nVertices = header.nBoundingVertices;
@@ -154,9 +151,7 @@ bool Model::ConvertToVMAPModel(const char* outfilename)
         fwrite(vertices, sizeof(float) * 3, nVertices, output);
     }
 
-    fclose(output);
-
-    return true;
+    CloseWritten(output, outfilename);
 }
 
 

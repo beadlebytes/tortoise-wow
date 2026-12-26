@@ -41,7 +41,7 @@ class Model
         size_t nIndices;
 
         bool open(StringSet& failedPaths);
-        bool ConvertToVMAPModel(const char* outfilename);
+        void ConvertToVMAPModel(const char* outfilename);
 
         bool ok;
 

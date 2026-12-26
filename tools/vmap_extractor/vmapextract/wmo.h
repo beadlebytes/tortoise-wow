@@ -156,6 +156,7 @@ class WMOGroup
         void WriteDoodadsTriangles(FILE* output, int indexShift);
         void WriteDoodadsVertices(FILE* output);
     private:
+        void CheckCorners(int count) const;
         std::string filename;
         char outfilename;
         WMORoot* root;

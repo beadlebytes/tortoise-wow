@@ -18,10 +18,10 @@
 
 #include "modelnames.h"
 #include "adtfile.h"
+#include "vmapexport.h"
 
 #include <cctype>
 #include <cstdio>
-#include <cstdlib>
 #include <map>
 #include <utility>
 
@@ -101,10 +101,7 @@ void SetModelName(std::string const& path, int set, std::string const& name)
 {
     ModelKey const key = KeyOf(path, set);
     if (!modelOfName.insert(std::make_pair(Lower(name), key)).second)
-    {
-        printf("\nERROR: two models would share the file %s:\n  %s\n  %s\n", name.c_str(), modelOfName[Lower(name)].first.c_str(), key.first.c_str());
-        exit(1);
-    }
+        Fatal("two models would share the file %s:\n  %s\n  %s", name.c_str(), modelOfName[Lower(name)].first.c_str(), key.first.c_str());
     nameOfModel[key] = name;
     if (name.find('~') != std::string::npos)
     {

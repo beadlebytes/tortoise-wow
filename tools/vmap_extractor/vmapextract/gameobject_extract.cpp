@@ -21,9 +21,7 @@ bool ExtractSingleModel(std::string const& path, std::string& name, StringSet& f
     }
 
     name = FreeModelName(path, ALL_SETS);
-    if (!mdl.ConvertToVMAPModel((std::string(szWorkDirWmo) + "/" + name).c_str()))
-        return false;
-
+    mdl.ConvertToVMAPModel((std::string(szWorkDirWmo) + "/" + name).c_str());
     SetModelName(path, ALL_SETS, name);
     return true;
 }
@@ -45,6 +43,8 @@ void ExtractGameobjectModels()
     StringSet failedPaths;
 
     FILE* model_list = fopen((basepath + "temp_gameobject_models").c_str(), "wb");
+    if (!model_list)
+        Fatal("could not open %stemp_gameobject_models for writing", basepath.c_str());
 
     for (DBCFile::Iterator it = dbc.begin(); it != dbc.end(); ++it)
     {
@@ -82,7 +82,7 @@ void ExtractGameobjectModels()
         }
     }
 
-    fclose(model_list);
+    CloseWritten(model_list, basepath + "temp_gameobject_models");
 
     if (!failedPaths.empty())
     {

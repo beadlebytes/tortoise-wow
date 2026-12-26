@@ -41,10 +41,7 @@ bool WDTFile::init(char* map_id, unsigned int mapID)
     FILE* dirfile;
     dirfile = fopen(dirname.c_str(), "ab");
     if (!dirfile)
-    {
-        printf("Can't open dirfile!'%s'\n", dirname.c_str());
-        return false;
-    }
+        Fatal("could not open %s for writing", dirname.c_str());
 
     while (!WDT.isEof())
     {
@@ -101,7 +98,7 @@ bool WDTFile::init(char* map_id, unsigned int mapID)
     }
 
     WDT.close();
-    fclose(dirfile);
+    CloseWritten(dirfile, dirname);
     return true;
 }
 

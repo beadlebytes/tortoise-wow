@@ -17,7 +17,10 @@
  */
 
 #define _CRT_SECURE_NO_DEPRECATE
+#include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <vector>
 #include <list>
@@ -80,6 +83,26 @@ const char* szWorkDirWmo = "./Buildings";
 const char* szRawVMAPMagic = "VMAP005";
 
 // Local testing functions
+
+void Fatal(const char* format, ...)
+{
+    fflush(stdout);
+    std::cout.flush();
+    printf("\nERROR: ");
+    va_list args;
+    va_start(args, format);
+    vprintf(format, args);
+    va_end(args);
+    printf("\nStopped. The output is not complete, do not use it.\n");
+    exit(1);
+}
+
+void CloseWritten(FILE* file, std::string const& name)
+{
+    bool const failed = ferror(file) != 0;
+    if (fclose(file) != 0 || failed)
+        Fatal("could not write all of %s (disk full?)", name.c_str());
+}
 
 bool FileExists(const char* file)
 {
@@ -242,10 +265,7 @@ bool ExtractSingleWmo(std::string const& path, std::string& name)
     std::string const localFile = std::string(szWorkDirWmo) + "/" + name;
     FILE* output = fopen(localFile.c_str(), "wb");
     if (!output)
-    {
-        printf("ERROR: couldn't open %s for writing!\n", localFile.c_str());
-        exit(1);
-    }
+        Fatal("could not open %s for writing", localFile.c_str());
 
     froot.ConvertToVMAPRootWmo(output);
     int Wmo_nVertices = 0;
@@ -283,7 +303,7 @@ bool ExtractSingleWmo(std::string const& path, std::string& name)
 
     fseek(output, 8, SEEK_SET); // store the correct no of vertices
     fwrite(&Wmo_nVertices, sizeof(int), 1, output);
-    fclose(output);
+    CloseWritten(output, localFile);
 
     // Delete the extracted file in the case of an error
     if (!file_ok)
@@ -491,6 +511,13 @@ int main(int argc, char** argv)
 #endif
              ))
         success = (errno == EEXIST);
+    if (!success)
+        Fatal("could not make the folder %s", szWorkDirWmo);
+
+    // the placements are added at the end of a file, so whatever an earlier run left would be mixed in
+    std::error_code folderError;
+    if (!std::filesystem::is_empty(szWorkDirWmo, folderError) || folderError)
+        Fatal("the folder %s is not empty, start with an empty one", szWorkDirWmo);
 
     // prepare archive name list
     std::vector<std::string> archiveNames;
@@ -545,10 +572,7 @@ int main(int argc, char** argv)
 
     printf("\n");
     if (!success)
-    {
-        printf("ERROR: Extract for %s. Work NOT complete.\n   Precise vector data=%d.\nPress any key.\n", szRawVMAPMagic, preciseVectorData);
-        getchar();
-    }
+        Fatal("Extract for %s. Work NOT complete.\n   Precise vector data=%d.", szRawVMAPMagic, preciseVectorData);
 
     printf("Extract for %s. Work complete. No errors.\n", szRawVMAPMagic);
     delete [] LiqType;

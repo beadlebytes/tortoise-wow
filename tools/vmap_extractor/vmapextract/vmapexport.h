@@ -19,6 +19,7 @@
 #ifndef VMAPEXPORT_H
 #define VMAPEXPORT_H
 
+#include <cstdio>
 #include <string>
 #include <set>
 #include <vector>
@@ -52,6 +53,11 @@ class ModelLOSMgr
 
 extern const char* szWorkDirWmo;
 extern const char* szRawVMAPMagic;                          // vmap magic string for extracted raw vmap data
+
+// Prints the message and ends the program with exit code 1: no map data is better than half of it.
+void Fatal(const char* format, ...);
+// Ends the program if a part of the file was not written.
+void CloseWritten(FILE* file, std::string const& name);
 
 bool FileExists(const char* file);
 void strToLower(char* str);

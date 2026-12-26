@@ -353,6 +353,13 @@ void WMOGroup::WriteDoodadsTriangles(FILE* output, int indexShift)
     }
 }
 
+// The files number the corners of a part with 16 bits.
+void WMOGroup::CheckCorners(int count) const
+{
+    if (count > 65535)
+        Fatal("%s has %d corners with its furniture, a part can hold 65535", filename.c_str(), count);
+}
+
 int WMOGroup::ConvertToVMAPGroupWmo(FILE* output, WMORoot* rootWMO, bool pPreciseVectorData)
 {
     fwrite(&mogpFlags, sizeof(uint32), 1, output);
@@ -382,6 +389,7 @@ int WMOGroup::ConvertToVMAPGroupWmo(FILE* output, WMORoot* rootWMO, bool pPrecis
     int nColTriangles = 0;
     if (pPreciseVectorData)
     {
+        CheckCorners(nVertices + doodadsVerticesCount);
         char GRP[] = "GRP ";
         fwrite(GRP, 1, 4, output);
 
@@ -506,6 +514,8 @@ int WMOGroup::ConvertToVMAPGroupWmo(FILE* output, WMORoot* rootWMO, bool pPrecis
                 ++nColVertices;
             }
         }
+
+        CheckCorners(nColVertices + doodadsVerticesCount);
 
         // translate triangle indices to new numbers
         for (int i = 0; i < 3 * nColTriangles; ++i)
