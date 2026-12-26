@@ -112,7 +112,13 @@ void SetModelName(std::string const& path, int set, std::string const& name)
     }
 }
 
+void SetNothingToPlace(std::string const& path, int set)
+{
+    nameOfModel[KeyOf(path, set)].clear();
+}
+
 void PrintModelNames()
 {
     printf("%u models written, %u of them under a longer name because another model has the same file name\n", (unsigned int)modelOfName.size(), doubleNames);
+    printf("%u models have nothing to place: not solid, or not in the client\n", (unsigned int)(nameOfModel.size() - modelOfName.size()));
 }

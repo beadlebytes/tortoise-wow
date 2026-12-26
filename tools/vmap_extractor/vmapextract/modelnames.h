@@ -33,12 +33,14 @@ int const ALL_SETS = -1;
 // The path the client opens: backslashes, and .m2 for the .mdx that the map files say.
 std::string ModelPath(std::string const& path);
 
-// False if this model did not come by yet.
+// False if this model did not come by yet. The name is empty if there is nothing to place: the client has no such model,
+// or it is not solid. Such a model must never fall back to its plain file name, which may belong to a solid one.
 bool FindModelName(std::string const& path, int set, std::string& name);
 
 // A server file name that no other model has. It is taken once SetModelName is called with it.
 std::string FreeModelName(std::string const& path, int set);
 void SetModelName(std::string const& path, int set, std::string const& name);
+void SetNothingToPlace(std::string const& path, int set);
 
 void PrintModelNames();
 

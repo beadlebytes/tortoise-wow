@@ -645,6 +645,9 @@ WMOInstance::WMOInstance(MPQFile& f, const char* WmoInstName, uint32 mapID, uint
     f.read(&adtId, 2);
     f.read(&trash, 2);
 
+    if (!*WmoInstName)                                      // nothing to place
+        return;
+
     //-----------add_in _dir_file----------------
 
     char tempname[512];

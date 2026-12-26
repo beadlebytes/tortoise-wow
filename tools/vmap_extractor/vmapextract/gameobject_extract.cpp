@@ -10,13 +10,13 @@
 bool ExtractSingleModel(std::string const& path, std::string& name, StringSet& failedPaths)
 {
     if (FindModelName(path, ALL_SETS, name))
-        return true;
+        return !name.empty();
 
     std::string clientPath = ModelPath(path);
     Model mdl(clientPath);
     if (!mdl.open(failedPaths))
     {
-        name = GetPlainName(clientPath.c_str());
+        SetNothingToPlace(path, ALL_SETS);
         return false;
     }
 

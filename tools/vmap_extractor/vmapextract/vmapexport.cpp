@@ -204,7 +204,7 @@ void FixZepp(WMOGroup& g)
 bool ExtractSingleWmo(std::string const& path, std::string& name)
 {
     if (FindModelName(path, ALL_SETS, name))
-        return true;
+        return !name.empty();
 
     // Copy files from archive
     std::string fname = ModelPath(path);
@@ -234,6 +234,7 @@ bool ExtractSingleWmo(std::string const& path, std::string& name)
     if (!froot.open())
     {
         printf("Couldn't open RootWmo!!!\n");
+        SetNothingToPlace(path, ALL_SETS);
         return false;
     }
 
@@ -285,6 +286,7 @@ bool ExtractSingleWmo(std::string const& path, std::string& name)
     {
         remove(localFile.c_str());
         name.clear();
+        SetNothingToPlace(path, ALL_SETS);
         return false;
     }
 
