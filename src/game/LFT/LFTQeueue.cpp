@@ -3,6 +3,7 @@
 #include "LFTOfferRules.h"
 
 #include "Group.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "World.h"
@@ -447,6 +448,7 @@ bool LFTManager::TryBuildOfferForInstance(std::string const& instance)
                 continue;
 
             ObjectGuid blockLeader = itr->second.queueLeaderGuid.IsEmpty() ? itr->first : itr->second.queueLeaderGuid;
+            Group const* const candidateParty = PartyOf(itr->first); // also two that queued alone and are a party by now
             std::vector<ObjectGuid> block;
             for (ObjectGuid const& blockGuid : queueOrder)
             {
@@ -455,7 +457,7 @@ bool LFTManager::TryBuildOfferForInstance(std::string const& instance)
                     continue;
 
                 ObjectGuid otherLeader = blockItr->second.queueLeaderGuid.IsEmpty() ? blockItr->first : blockItr->second.queueLeaderGuid;
-                if (otherLeader == blockLeader)
+                if (otherLeader == blockLeader || (candidateParty && PartyOf(blockItr->first) == candidateParty))
                     block.push_back(blockItr->first);
             }
 
@@ -482,7 +484,8 @@ bool LFTManager::TryBuildOfferForInstance(std::string const& instance)
                 }
 
                 Group const* const ownParty = PartyOf(guid);
-                if (!LFTOfferRules::FitsParty(blockParty, ownParty))
+                if (!LFTOfferRules::FitsParty(blockParty, ownParty) || (ownParty && !IsWholeParty(ownParty,
+                        [&block](ObjectGuid const& member) { return std::find(block.begin(), block.end(), member) != block.end(); })))
                 {
                     blockFits = false;
                     break;
@@ -535,6 +538,9 @@ bool LFTManager::TryBuildOfferForInstance(std::string const& instance)
     offer.id = m_nextOfferId++;
     offer.instance = instance;
     offer.roles = selectedRoles;
+    for (std::pair<ObjectGuid const, uint8> const& entry : selectedRoles)
+        if (Group const* const party = PartyOf(entry.first))
+            offer.partyId = party->GetId();
     offer.timer = LFT_OFFER_TIMEOUT;
     m_offers[offer.id] = offer;
 
@@ -563,43 +569,56 @@ bool LFTManager::CompleteOffer(uint32 offerId)
 
     Offer offer = offerItr->second;
 
-    // A party in the offer takes the others in; without one the tank leads the new group.
+    // The party that was in the offer from the start takes the others in; without one the tank leads the new group.
     Group* group = nullptr;
     ObjectGuid leaderGuid = offer.roles.begin()->first;
     for (std::pair<ObjectGuid const, uint8> const& entry : offer.roles)
     {
         if (entry.second == LFT_ROLE_TANK)
             leaderGuid = entry.first;
-        if (!group)
-            group = PartyOf(entry.first);
+        Group* const own = offer.partyId && !group ? PartyOf(entry.first) : nullptr;
+        if (own && own->GetId() == offer.partyId)
+            group = own;
     }
     if (group)
         leaderGuid = group->GetLeaderGuid();
 
-    // Everybody is checked before anybody is added, so a refusal leaves no half-made group.
+    // It took somebody in since, or became a raid: everybody keeps the place, and it gets no offer until it is whole again.
+    if (group && !IsWholeParty(group, [&offer](ObjectGuid const& guid) { return offer.roles.count(guid) != 0; }))
+    {
+        CancelOffer(offerId, true, ObjectGuid(), true);
+        return false;
+    }
+
+    // Everybody is checked before anybody is added, so a refusal leaves no half-made group. Who can't join leaves the queue,
+    // the others keep their place.
     Player* leader = GetPlayer(leaderGuid);
-    bool possible = group ? !group->isRaidGroup() && !group->isBGGroup() : leader != nullptr;
-    size_t members = group ? group->GetMembersCount() : 0;
+    ObjectGuid blocker;
     for (std::pair<ObjectGuid const, uint8> const& entry : offer.roles)
     {
-        if (group && group->IsMember(entry.first))
-            continue;
-
-        ++members;
         Player* player = GetPlayer(entry.first);
-        possible = possible && player && !player->GetGroup() && (!leader || player == leader || CanPlayersGroup(leader, player));
+        if (!(group && group->IsMember(entry.first)) && (!player || player->GetGroup()))
+            blocker = entry.first;
     }
-    if (!possible || members > 5)
+    for (std::pair<ObjectGuid const, uint8> const& entry : offer.roles)
     {
-        CancelOffer(offerId, false);
+        if (blocker.IsEmpty() && leader && entry.first != leaderGuid && !(group && group->IsMember(entry.first)) &&
+            !CanPlayersGroup(leader, GetPlayer(entry.first)))
+            blocker = entry.first;
+    }
+    if (!blocker.IsEmpty())
+    {
+        CancelOffer(offerId, true, blocker, true);
         return false;
     }
 
     for (std::pair<ObjectGuid const, uint8> const& entry : offer.roles)
     {
+        if (group && group->IsMember(entry.first))
+            continue; // also one between two maps, whom AddPlayerToGroup would refuse
         if (!AddPlayerToGroup(group, leaderGuid, entry.first))
         {
-            CancelOffer(offerId, false);
+            CancelOffer(offerId, true, entry.first, true);
             return false;
         }
     }
@@ -618,8 +637,14 @@ bool LFTManager::CompleteOffer(uint32 offerId)
 
 Group* LFTManager::PartyOf(ObjectGuid const& guid) const
 {
-    Player* player = GetPlayer(guid);
+    Player* player = sObjectAccessor.FindPlayerNotInWorld(guid);
     return player ? player->GetGroup() : nullptr;
+}
+
+bool LFTManager::IsWholeParty(Group const* group, std::function<bool(ObjectGuid const&)> const& isIn) const
+{
+    return LFTOfferRules::IsWhole(group->isRaidGroup() || group->isBGGroup(), group->GetMemberSlots(),
+        [&isIn](Group::MemberSlot const& slot) { return isIn(slot.guid); });
 }
 
 bool LFTManager::AddPlayerToGroup(Group*& group, ObjectGuid const& leaderGuid, ObjectGuid const& memberGuid)
@@ -666,7 +691,9 @@ bool LFTManager::AddPlayerToGroup(Group*& group, ObjectGuid const& leaderGuid, O
 
 uint32 LFTManager::SideOf(QueuedPlayer const& queued) const
 {
-    QueueMap::const_iterator leader = m_queue.find(queued.queueLeaderGuid);
+    // Its leader now: the lead may have passed on since they queued.
+    Group const* const party = PartyOf(queued.guid);
+    QueueMap::const_iterator leader = party ? m_queue.find(party->GetLeaderGuid()) : m_queue.end();
     return LFTOfferRules::SideOf(queued.team, leader != m_queue.end() ? leader->second.team : 0);
 }
 
@@ -678,7 +705,8 @@ bool LFTManager::CanQueuedPlayersGroup(QueuedPlayer const& seed, QueuedPlayer co
     auto const entry = [this](QueuedPlayer const& queued, Player* player)
     {
         LFTOfferRules::Entry e;
-        e.party = (queued.queueLeaderGuid.IsEmpty() ? queued.guid : queued.queueLeaderGuid).GetRawValue();
+        Group const* const party = PartyOf(queued.guid);
+        e.party = (party ? party->GetLeaderGuid() : queued.guid).GetRawValue();
         e.team = queued.team;
         e.side = SideOf(queued);
         e.real = player && player->GetSession()->HasNetworkTransport();

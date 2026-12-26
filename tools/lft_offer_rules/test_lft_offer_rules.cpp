@@ -17,6 +17,14 @@ static void OneParty()
     CHECK(FitsParty(&first, &first) && !FitsParty(&first, &second));
 }
 
+static void WholeParty()
+{
+    auto const upTo = [](int last) { return [last](int member) { return member <= last; }; };
+    std::initializer_list<int> const party = { 1, 2, 3 };
+    CHECK(IsWhole(false, party, upTo(3)) && IsWhole(false, party, upTo(5)));
+    CHECK(!IsWhole(false, party, upTo(2)) && !IsWhole(true, party, upTo(3)));
+}
+
 static unsigned const A = 469, H = 67;
 
 static Entry One(unsigned long long guid, unsigned team, bool real) { return { guid, team, SideOf(team, team), real }; }
@@ -57,6 +65,8 @@ static void MixedParty()
     // The same with a Horde leader, and with a bot in the party.
     Entry const lead = Member(2, H, H, true), second = Member(2, H, A, false);
     CHECK(Both(lead, second, true) && Both(second, botH, true) && !Both(second, botA, true) && !Both(lead, botA, true));
+    // The lead passes to the Horde player: Horde bots from now on.
+    CHECK(Both(Member(1, H, A, true), botH, true) && !Both(Member(1, H, A, true), botA, true));
     // A party of one side stays as it was.
     CHECK(Both(Member(3, H, H, true), botH, true) && !Both(Member(3, H, H, true), botA, true));
 }
@@ -66,6 +76,7 @@ int main()
     Sides();
     MixedParty();
     OneParty();
+    WholeParty();
     std::printf("%s: %d checks, %d failed\n", g_fail ? "FAILED" : "passed", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

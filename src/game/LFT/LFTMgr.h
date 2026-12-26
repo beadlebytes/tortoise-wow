@@ -3,6 +3,7 @@
 
 #include <array>
 #include <ctime>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -137,6 +138,7 @@ class LFTManager
             std::string instance;
             std::map<ObjectGuid, uint8> roles;
             std::set<ObjectGuid> accepted;
+            uint32 partyId = 0; // of the party that takes the others in; 0: none, a new group
             uint32 timer = 0;
         };
 
@@ -179,7 +181,8 @@ class LFTManager
         void TryMakeOffers();
         bool TryBuildOfferForInstance(std::string const& instance);
         bool CompleteOffer(uint32 offerId);
-        Group* PartyOf(ObjectGuid const& guid) const; // the group it stands in now; none for a player who is not in the world
+        Group* PartyOf(ObjectGuid const& guid) const; // the group it is in now, also between two maps
+        bool IsWholeParty(Group const* group, std::function<bool(ObjectGuid const&)> const& isIn) const; // LFTOfferRules::IsWhole
         bool AddPlayerToGroup(Group*& group, ObjectGuid const& leaderGuid, ObjectGuid const& memberGuid);
 
         void EnsureListingsLoaded();

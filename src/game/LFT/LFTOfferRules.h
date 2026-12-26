@@ -4,12 +4,12 @@
 // Who may be in one offer of the dungeon finder. No game types, so tools/lft_offer_rules tests it alone.
 namespace LFTOfferRules
 {
-    // The side a queued player counts for: a party of both sides counts as its leader's. leaderTeam 0: the leader is not queued.
+    // The side a queued player counts for: a party of both sides counts as its leader's. leaderTeam 0: no party, or the leader is not queued.
     inline unsigned SideOf(unsigned ownTeam, unsigned leaderTeam) { return leaderTeam ? leaderTeam : ownTeam; }
 
     struct Entry
     {
-        unsigned long long party = 0; // its leader's guid, or its own
+        unsigned long long party = 0; // the guid of its party's leader now, or its own
         unsigned team = 0;
         unsigned side = 0; // SideOf
         bool real = false; // a player, no bot
@@ -27,6 +27,18 @@ namespace LFTOfferRules
     inline bool FitsParty(void const* offerParty, void const* ownParty)
     {
         return !offerParty || !ownParty || offerParty == ownParty;
+    }
+
+    // And only for a whole one: a member who is not in the offer would take a seat too, so the offer could never complete.
+    template <typename Members, typename IsIn>
+    inline bool IsWhole(bool raidOrBattleground, Members const& members, IsIn const& isIn)
+    {
+        if (raidOrBattleground)
+            return false;
+        for (auto const& member : members)
+            if (!isIn(member))
+                return false;
+        return true;
     }
 }
 
