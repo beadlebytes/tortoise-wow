@@ -141,8 +141,9 @@ static bool addSpan(rcHeightfield& hf, const int x, const int y,
 			{
 				const bool curCounts = cur->area != RC_NULL_AREA && (int)s->smax - (int)cur->floor <= hf.floorUnderEdge;
 				const bool newCounts = newArea != RC_NULL_AREA && (int)s->smax - (int)newFloor <= hf.floorUnderEdge;
-				if (curCounts)
-					s->area = rcMax(s->area, cur->area);
+				// Only gives floor back: a top that is walkable itself keeps its own area.
+				if (curCounts && s->area == RC_NULL_AREA)
+					s->area = cur->area;
 				if (curCounts && newCounts)
 					s->floor = rcMax(newFloor, cur->floor);
 				else if (curCounts || newArea == RC_NULL_AREA)

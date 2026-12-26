@@ -88,7 +88,7 @@ void printUsage()
     printf("--silent : Make script friendly. No wait for user input, error, completion.\n");
     printf("--force : Generate mmtiles even if it's already exist.\n");
     printf("--doNotFilterDeepWater : Generate navmesh on deep water.\n");
-    printf("--floorUnderEdge [#] : Keep floor walkable under an edge at most this many yards above it, 0 to 1 (default 0 = off).\n");
+    printf("--floorUnderEdge [#] : Keep floor walkable under an edge at most this many yards above it, 0 to 1 (default 0 = off). Rounded down to height steps: 0.25 yards on maps 0 and 1, 0.1 elsewhere; under one step it is off.\n");
     printf("--offMeshInput [file.*] : Path to file containing off mesh connections data.\n\n");
     printf("Example:\nmovemapgen (generate all mmap with default arg\n"
            "movemapgen 0 (generate map 0)\n"
