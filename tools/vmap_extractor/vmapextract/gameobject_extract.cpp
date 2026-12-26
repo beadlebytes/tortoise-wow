@@ -53,28 +53,26 @@ void ExtractGameobjectModels()
         if (path.length() < 4)
             continue;
 
-        fixnamen((char*)path.c_str(), path.size());
-        char* name = GetPlainName((char*)path.c_str());
-        fixname2(name, strlen(name));
-
-        char const* ch_ext = GetExtension(name);
-        if (!ch_ext)
+        // only the extension is cleaned: the client has files with a space in the name
+        char const* dot = GetExtension(GetPlainName(path.c_str()));
+        if (!dot)
             continue;
 
-        //strToLower(ch_ext);
+        std::string extension(dot);
+        strToLower(&extension[0]);
 
         std::string fixedName;
         bool result = false;
-        if (!strcmp(ch_ext, ".wmo"))
+        if (extension == ".wmo")
         {
             result = ExtractSingleWmo(path, fixedName);
         }
-        else if (!strcmp(ch_ext, ".mdl"))
+        else if (extension == ".mdl")
         {
             // TODO: extract .mdl files, if needed
             continue;
         }
-        else //if (!strcmp(ch_ext, ".mdx") || !strcmp(ch_ext, ".m2"))
+        else // .mdx or .m2
         {
             result = ExtractSingleModel(path, fixedName, failedPaths);
         }
