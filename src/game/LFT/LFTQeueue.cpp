@@ -472,7 +472,7 @@ bool LFTManager::TryBuildOfferForInstance(std::string const& instance)
                 if (queued == m_queue.end() || selected.find(guid) != selected.end() ||
                     m_playerOffers.find(guid) != m_playerOffers.end() || !HasInstance(queued->second.instances, instance) ||
                     !CanQueuedPlayersGroup(seed->second, queued->second) ||
-                    (ownSideOnly && queued->second.team != seed->second.team) ||
+                    (ownSideOnly && SideOf(queued->second) != SideOf(seed->second)) ||
                     // The seed alone doesn't settle it: a player of each side may match, but no bot matches both.
                     !std::all_of(selected.begin(), selected.end(), [&](ObjectGuid const& other)
                         { return CanQueuedPlayersGroup(m_queue.find(other)->second, queued->second); }))
@@ -664,19 +664,32 @@ bool LFTManager::AddPlayerToGroup(Group*& group, ObjectGuid const& leaderGuid, O
     return group->AddMember(memberGuid, member->GetName(), GROUP_LFG);
 }
 
+uint32 LFTManager::SideOf(QueuedPlayer const& queued) const
+{
+    QueueMap::const_iterator leader = m_queue.find(queued.queueLeaderGuid);
+    return LFTOfferRules::SideOf(queued.team, leader != m_queue.end() ? leader->second.team : 0);
+}
+
 bool LFTManager::CanQueuedPlayersGroup(QueuedPlayer const& seed, QueuedPlayer const& candidate) const
 {
     Player* seedPlayer = GetPlayer(seed.guid);
     Player* candidatePlayer = GetPlayer(candidate.guid);
-    ObjectGuid const seedLeader = seed.queueLeaderGuid.IsEmpty() ? seed.guid : seed.queueLeaderGuid;
-    ObjectGuid const candidateLeader = candidate.queueLeaderGuid.IsEmpty() ? candidate.guid : candidate.queueLeaderGuid;
-    bool const sameParty = seedLeader == candidateLeader;
-    if (seedPlayer && candidatePlayer)
-        return CanPlayersGroup(seedPlayer, candidatePlayer, sameParty);
-
-    // One of them is not in the world, so nobody knows who is a bot: one side only.
-    if (seed.team != candidate.team && (!sameParty || !sWorld.getConfig(CONFIG_BOOL_ALLOW_TWO_SIDE_INTERACTION_GROUP)))
+    // One that is not in the world counts as a bot: nobody knows.
+    auto const entry = [this](QueuedPlayer const& queued, Player* player)
+    {
+        LFTOfferRules::Entry e;
+        e.party = (queued.queueLeaderGuid.IsEmpty() ? queued.guid : queued.queueLeaderGuid).GetRawValue();
+        e.team = queued.team;
+        e.side = SideOf(queued);
+        e.real = player && player->GetSession()->HasNetworkTransport();
+        return e;
+    };
+    if (!LFTOfferRules::MayMatch(entry(seed, seedPlayer), entry(candidate, candidatePlayer),
+        sWorld.getConfig(CONFIG_BOOL_ALLOW_TWO_SIDE_INTERACTION_GROUP)))
         return false;
+
+    if (seedPlayer && candidatePlayer)
+        return CanPlayersGroup(seedPlayer, candidatePlayer, true); // the sides are settled above
 
     return seed.isHardcore == candidate.isHardcore;
 }

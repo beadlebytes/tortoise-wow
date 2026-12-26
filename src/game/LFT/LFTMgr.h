@@ -196,6 +196,7 @@ class LFTManager
         // A bot (a session without a client) only joins its own side, whatever AllowTwoSide.Interaction.Group says.
         // sameParty: the two queued as one party already, so that rule comes too late for them.
         bool CanPlayersGroup(Player const* leader, Player const* member, bool sameParty = false) const;
+        uint32 SideOf(QueuedPlayer const& queued) const; // the party leader's, also for a member of the other side
         bool CanQueuedPlayersGroup(QueuedPlayer const& seed, QueuedPlayer const& candidate) const;
 
         Listing* GetListing(uint32 id);
