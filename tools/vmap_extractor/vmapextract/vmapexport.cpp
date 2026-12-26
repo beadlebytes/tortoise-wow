@@ -106,12 +106,9 @@ void CloseWritten(FILE* file, std::string const& name)
 
 bool FileExists(const char* file)
 {
-    if (FILE* n = fopen(file, "rb"))
-    {
-        fclose(n);
-        return true;
-    }
-    return false;
+    // not by opening it: a file that is there but locked must not count as missing
+    std::error_code error;
+    return std::filesystem::exists(file, error);
 }
 
 bool ResolveMPQFilename(char* file)
@@ -525,8 +522,8 @@ int main(int argc, char** argv)
     for (size_t i = 0; i < archiveNames.size(); ++i)
     {
         MPQArchive* archive = new MPQArchive(archiveNames[i].c_str());
-        if (!gOpenArchives.size() || gOpenArchives.front() != archive)
-            delete archive;
+        if (gOpenArchives.empty() || gOpenArchives.front() != archive)
+            Fatal("could not open the archive %s, without it the files would come from an older one", archiveNames[i].c_str());
     }
 
     if (gOpenArchives.empty())
