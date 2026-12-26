@@ -24,6 +24,7 @@
 #endif
 
 extern bool gForceOutput;
+extern float gFloorUnderEdge;
 extern bool gDoNotFilterDeepWater;
 extern std::string gMapSettingsFilename;
 
@@ -87,6 +88,7 @@ void printUsage()
     printf("--silent : Make script friendly. No wait for user input, error, completion.\n");
     printf("--force : Generate mmtiles even if it's already exist.\n");
     printf("--doNotFilterDeepWater : Generate navmesh on deep water.\n");
+    printf("--floorUnderEdge [#] : Keep floor walkable under an edge at most this many yards above it, 0 to 1 (default 0 = off).\n");
     printf("--offMeshInput [file.*] : Path to file containing off mesh connections data.\n\n");
     printf("Example:\nmovemapgen (generate all mmap with default arg\n"
            "movemapgen 0 (generate map 0)\n"
@@ -239,6 +241,21 @@ bool handleArgs(int argc, char** argv,
                 bigBaseUnit = false;
             else
                 printf("invalid option for '--bigBaseUnit', using default false\n");
+        }
+        else if (strcmp(argv[i], "--floorUnderEdge") == 0)
+        {
+            param = argv[++i];
+            if (!param)
+                return false;
+
+            char* end = nullptr;
+            float yards = strtof(param, &end);
+            if (end == param || *end || !(yards >= 0.f && yards <= 1.f))
+            {
+                printf("invalid option for '--floorUnderEdge'\n");
+                return false;
+            }
+            gFloorUnderEdge = yards;
         }
         else if (strcmp(argv[i], "--offMeshInput") == 0)
         {

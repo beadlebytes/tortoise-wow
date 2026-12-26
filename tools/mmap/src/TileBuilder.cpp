@@ -4,6 +4,7 @@
 
 
 bool gForceOutput = false;
+float gFloorUnderEdge = 0.0f;
 
 static const int NAVMESHSET_MAGIC = 'M' << 24 | 'S' << 16 | 'E' << 8 | 'T'; //'MSET';
 static const int NAVMESHSET_VERSION = 1;
@@ -492,6 +493,8 @@ namespace MMAP
                     }
                 }
                 /// 4. Every triangle is correctly marked now, we can rasterize everything
+                // Rounded down to height steps; the small addend keeps 0.2 / 0.1 at 2.
+                tile.solid->floorUnderEdge = (int)floorf(gFloorUnderEdge / tileCfg.ch + 0.001f);
                 rcRasterizeTriangles(m_rcContext, tVerts, tVertCount, tTris, areas, tTriCount, *tile.solid, bShouldIncludeWalkableLimitOnRasterize ? walkableClimbTerrain : 0);
                 delete[] areas;
 

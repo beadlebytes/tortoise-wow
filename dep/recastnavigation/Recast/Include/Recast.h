@@ -278,6 +278,7 @@ struct rcSpan
 	unsigned int smin : RC_SPAN_HEIGHT_BITS; ///< The lower limit of the span. [Limit: < #smax]
 	unsigned int smax : RC_SPAN_HEIGHT_BITS; ///< The upper limit of the span. [Limit: <= #RC_SPAN_MAX_HEIGHT]
 	unsigned char area;                      ///< The area id assigned to the span.
+	unsigned short floor;                    ///< Top of the walkable surface that gave the span its area. Only valid if #area is walkable.
 	rcSpan* next;                            ///< The next span higher up in column.
 };
 
@@ -305,6 +306,7 @@ struct rcHeightfield
 	rcSpan** spans;		///< Heightfield of spans (width*height).
 	rcSpanPool* pools;	///< Linked list of span pools.
 	rcSpan* freelist;	///< The next free span.
+	int floorUnderEdge;	///< Walkable floor stays walkable under a non-walkable top at most this far above it. (0 = off) [Units: vx]
 
 private:
 	// Explicitly-disabled copy constructor and copy assignment operator.

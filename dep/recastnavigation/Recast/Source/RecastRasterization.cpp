@@ -95,6 +95,7 @@ static bool addSpan(rcHeightfield& hf, const int x, const int y,
 	s->smin = smin;
 	s->smax = smax;
 	s->area = area;
+	s->floor = smax;
 	s->next = 0;
 	
 	// Empty cell, add the first span.
@@ -123,6 +124,8 @@ static bool addSpan(rcHeightfield& hf, const int x, const int y,
 		else
 		{
 			// Merge spans.
+			const unsigned char newArea = s->area;
+			const unsigned short newFloor = s->floor;
 			if (cur->smin < s->smin)
 				s->smin = cur->smin;
 			if (cur->smax > s->smax)
@@ -131,6 +134,20 @@ static bool addSpan(rcHeightfield& hf, const int x, const int y,
 			// Merge flags.
 			if (rcAbs((int)s->smax - (int)cur->smax) <= flagMergeThr)
 				s->area = rcMax(s->area, cur->area);
+			
+			// Keep real floor just under a non-walkable edge. The distance counts from the
+			// floor itself, not from the last merge, so stacked pieces can't lift it up a wall.
+			if (hf.floorUnderEdge > 0)
+			{
+				const bool curCounts = cur->area != RC_NULL_AREA && (int)s->smax - (int)cur->floor <= hf.floorUnderEdge;
+				const bool newCounts = newArea != RC_NULL_AREA && (int)s->smax - (int)newFloor <= hf.floorUnderEdge;
+				if (curCounts)
+					s->area = rcMax(s->area, cur->area);
+				if (curCounts && newCounts)
+					s->floor = rcMax(newFloor, cur->floor);
+				else if (curCounts || newArea == RC_NULL_AREA)
+					s->floor = cur->floor;
+			}
 			
 			// Remove current span.
 			rcSpan* next = cur->next;

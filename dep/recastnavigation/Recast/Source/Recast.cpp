@@ -108,6 +108,7 @@ rcHeightfield::rcHeightfield()
 	, spans()
 	, pools()
 	, freelist()
+	, floorUnderEdge()
 {
 }
 
