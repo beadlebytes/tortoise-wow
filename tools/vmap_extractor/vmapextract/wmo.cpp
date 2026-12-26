@@ -28,7 +28,7 @@
 #undef min
 #undef max
 #include "mpq_libmpq04.h"
-#include "adtfile.h" // for fixnamen
+#include "modelnames.h"
 using namespace std;
 extern uint16* LiqType;
 
@@ -95,7 +95,6 @@ bool WMORoot::open()
             if (size)
             {
                 ddnames = (char*)f.getPointer();
-                fixnamen(ddnames, size);
                 ddsize = size;
 
                 char *p=ddnames,*end=p+size;
@@ -718,12 +717,7 @@ WMOInstance::WMOInstance(MPQFile& f, const char* WmoInstName, uint32 mapID, uint
 
 void WMOModelInstance::init(std::string fname, MPQFile &f)
 {
-    filename = fname; //wxString(fname, wxConvUTF8);
-    if (!strcmp(GetExtension(GetPlainName(filename.c_str())), ".Mdx"))
-    {
-        filename.erase(filename.length() - 4, 4);
-        filename.append(".m2");
-    }
+    filename = ModelPath(fname);
 
     float ff[3],temp;
     f.read(ff,12); // Position (X,Z,-Y)

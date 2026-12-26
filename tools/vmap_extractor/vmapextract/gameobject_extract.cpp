@@ -67,12 +67,7 @@ void ExtractGameobjectModels()
         {
             result = ExtractSingleWmo(path, fixedName);
         }
-        else if (extension == ".mdl")
-        {
-            // TODO: extract .mdl files, if needed
-            continue;
-        }
-        else // .mdx or .m2
+        else // .mdx, .mdl or .m2
         {
             result = ExtractSingleModel(path, fixedName, failedPaths);
         }

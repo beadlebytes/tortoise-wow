@@ -30,7 +30,7 @@
 // Furniture set of a building. For now every building is written once, with the furniture of all its sets.
 int const ALL_SETS = -1;
 
-// The path the client opens: backslashes, and .m2 for the .mdx that the map files say.
+// The path the client opens: backslashes, and .m2 for the .mdx or .mdl that the client files say.
 std::string ModelPath(std::string const& path);
 
 // False if this model did not come by yet. The name is empty if there is nothing to place: the client has no such model,

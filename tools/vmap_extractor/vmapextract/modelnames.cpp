@@ -51,7 +51,8 @@ std::string ModelPath(std::string const& path)
             result[i] = '\\';
 
     size_t const len = result.length();
-    if (len >= 4 && Lower(result.substr(len - 4)) == ".mdx")
+    std::string const extension = len >= 4 ? Lower(result.substr(len - 4)) : "";
+    if (extension == ".mdx" || extension == ".mdl")
         result.replace(len - 4, 4, ".m2");
     return result;
 }
