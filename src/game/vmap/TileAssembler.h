@@ -104,7 +104,7 @@ namespace VMAP
             bool readMapSpawns();
             bool calculateTransformedBound(ModelSpawn& spawn);
 
-            void exportGameobjectModels();
+            bool exportGameobjectModels();
             bool convertRawFile(std::string const& pModelFilename);
     };
 }                                                           // VMAP

@@ -21,6 +21,7 @@
 #include "BIH.h"
 #include "VMapDefinitions.h"
 
+#include <cmath>
 #include <set>
 #include <iomanip>
 #include <sstream>
@@ -64,6 +65,26 @@ TileAssembler::~TileAssembler()
     // delete iCoordModelMapping;
 }
 
+// A thing with a wrong box is in the map tree but never found there
+static bool isGoodBox(AABox const& box)
+{
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(box.low()[i]) || !std::isfinite(box.high()[i]) || box.low()[i] > box.high()[i])
+            return false;
+    return true;
+}
+
+static bool closeWritten(FILE* file, std::string const& name, bool success)
+{
+    if (ferror(file))
+        success = false;
+    if (fclose(file) != 0)
+        success = false;
+    if (!success)
+        printf("ERROR: could not write all of %s\n", name.c_str());
+    return success;
+}
+
 bool TileAssembler::convertWorld2()
 {
     bool success = readMapSpawns();
@@ -83,13 +104,30 @@ bool TileAssembler::convertWorld2()
             if (entry->second.flags & MOD_M2)
             {
                 if (!calculateTransformedBound(entry->second))
-                    break;
+                {
+                    printf("ERROR: map %u, number %u: the model %s could not be used\n", map_iter->first, entry->first, entry->second.name.c_str());
+                    return false;
+                }
             }
             else if (entry->second.flags & MOD_WORLDSPAWN) // WMO maps and terrain maps use different origin, so we need to adapt :/
             {
                 // TODO: remove extractor hack and uncomment below line:
                 // entry->second.iPos += Vector3(533.33333f*32, 533.33333f*32, 0.f);
                 entry->second.iBound = entry->second.iBound + Vector3(533.33333f * 32, 533.33333f * 32, 0.f);
+            }
+
+            Vector3 const& lo = entry->second.iBound.low();
+            Vector3 const& hi = entry->second.iBound.high();
+            bool const empty = lo == hi;
+            // the client's own map files give a few buildings a box without a size: those stay as the client has them
+            if (empty && !(entry->second.flags & MOD_M2))
+                printf("WARNING: map %u, number %u: %s has a box without a size in the client's map file, so nothing will ever hit it\n",
+                    map_iter->first, entry->first, entry->second.name.c_str());
+            else if (empty || !isGoodBox(entry->second.iBound))
+            {
+                printf("ERROR: map %u, number %u: the box of %s is empty, upside down or not a number: %f %f %f to %f %f %f\n",
+                    map_iter->first, entry->first, entry->second.name.c_str(), lo.x, lo.y, lo.z, hi.x, hi.y, hi.z);
+                return false;
             }
 
             mapSpawns.push_back(&(entry->second));
@@ -111,9 +149,8 @@ bool TileAssembler::convertWorld2()
         FILE* mapfile = fopen(mapfilename.str().c_str(), "wb");
         if (!mapfile)
         {
-            success = false;
-            printf("Cannot open %s\n", mapfilename.str().c_str());
-            break;
+            printf("ERROR: cannot open %s\n", mapfilename.str().c_str());
+            return false;
         }
 
         // general info
@@ -138,7 +175,8 @@ bool TileAssembler::convertWorld2()
         for (TileMap::iterator glob = globalRange.first; glob != globalRange.second && success; ++glob)
             success = ModelSpawn::writeToFile(mapfile, map_iter->second->UniqueEntries[glob->second]);
 
-        fclose(mapfile);
+        if (!closeWritten(mapfile, mapfilename.str(), success))
+            return false;
 
         // <====
 
@@ -159,6 +197,11 @@ bool TileAssembler::convertWorld2()
             StaticMapTree::unpackTileID(tile->first, x, y);
             tilefilename << std::setw(2) << x << "_" << std::setw(2) << y << ".vmtile";
             FILE* tilefile = fopen(tilefilename.str().c_str(), "wb");
+            if (!tilefile)
+            {
+                printf("ERROR: cannot open %s\n", tilefilename.str().c_str());
+                return false;
+            }
             // file header
             if (success && fwrite(VMAP_MAGIC, 1, 8, tilefile) != 8) success = false;
             // write number of tile spawns
@@ -179,13 +222,15 @@ bool TileAssembler::convertWorld2()
                 if (success && fwrite(&nIdx->second, sizeof(uint32), 1, tilefile) != 1) success = false;
             }
 
-            fclose(tilefile);
+            if (!closeWritten(tilefile, tilefilename.str(), success))
+                return false;
         }
         // break; // test, extract only first map; TODO: remvoe this line
     }
 
     // add an object models, listed in temp_gameobject_models file
-    exportGameobjectModels();
+    if (!exportGameobjectModels())
+        return false;
 
     // export objects
     std::cout << "\nConverting Model Files" << std::endl;
@@ -194,9 +239,8 @@ bool TileAssembler::convertWorld2()
         std::cout << "Converting " << spawnedModelFile << std::endl;
         if (!convertRawFile(spawnedModelFile))
         {
-            std::cout << "error converting " << spawnedModelFile << std::endl;
-            success = false;
-            break;
+            printf("ERROR: could not convert the model %s\n", spawnedModelFile.c_str());
+            return false;
         }
     }
 
@@ -248,8 +292,12 @@ bool TileAssembler::readMapSpawns()
 
         check += fread(&tileX, sizeof(uint32), 1, dirf);
         check += fread(&tileY, sizeof(uint32), 1, dirf);
-        if (!ModelSpawn::readFromFile(dirf, spawn))
-            break;
+        if (check != 3 || !ModelSpawn::readFromFile(dirf, spawn))
+        {
+            printf("ERROR: %s ends in the middle of a placement\n", fname.c_str());
+            fclose(dirf);
+            return false;
+        }
 
         MapSpawns* current;
         MapData::iterator map_iter = mapData.find(mapID);
@@ -321,7 +369,10 @@ bool TileAssembler::calculateTransformedBound(ModelSpawn& spawn)
 
     uint32 groups = raw_model.groupsArray.size();
     if (groups != 1)
-        printf("Warning: '%s' does not seem to be a M2 model!\n", modelFilename.c_str());
+    {
+        printf("ERROR: %s does not seem to be a M2 model\n", modelFilename.c_str());
+        return false;
+    }
 
     AABox modelBound;
     bool boundEmpty = true;
@@ -331,8 +382,8 @@ bool TileAssembler::calculateTransformedBound(ModelSpawn& spawn)
 
         if (vertices.empty())
         {
-            std::cout << "error: model '" << spawn.name << "' has no geometry!" << std::endl;
-            continue;
+            printf("ERROR: %s has nothing solid in it\n", modelFilename.c_str());
+            return false;
         }
 
         uint32 nvectors = vertices.size();
@@ -391,41 +442,57 @@ bool TileAssembler::convertRawFile(std::string const& pModelFilename)
         model.setGroupModels(groupsArray);
     }
 
-    return model.writeFile(iDestDir + "/" + pModelFilename + ".vmo");
+    // read back, so that a file cut short by a full disk does not go unnoticed
+    std::string const written = iDestDir + "/" + pModelFilename + ".vmo";
+    WorldModel readBack;
+    if (model.writeFile(written) && readBack.readFile(written))
+        return true;
+
+    printf("ERROR: could not write all of %s\n", written.c_str());
+    return false;
 }
 
-void TileAssembler::exportGameobjectModels()
+bool TileAssembler::exportGameobjectModels()
 {
-    FILE* model_list = fopen((iSrcDir + "/" + GAMEOBJECT_MODELS).c_str(), "rb");
+    std::string const listName = iSrcDir + "/" + GAMEOBJECT_MODELS;
+    FILE* model_list = fopen(listName.c_str(), "rb");
     if (!model_list)
-        return;
+    {
+        printf("ERROR: cannot open %s\n", listName.c_str());
+        return false;
+    }
 
-    FILE* model_list_copy = fopen((iDestDir + "/" + GAMEOBJECT_MODELS).c_str(), "wb");
+    std::string const copyName = iDestDir + "/" + GAMEOBJECT_MODELS;
+    FILE* model_list_copy = fopen(copyName.c_str(), "wb");
     if (!model_list_copy)
     {
+        printf("ERROR: cannot open %s\n", copyName.c_str());
         fclose(model_list);
-        return;
+        return false;
     }
 
     uint32 name_length, displayId;
     char buff[500];
-    while (!feof(model_list))
+    bool success = true;
+    while (fread(&displayId, sizeof(uint32), 1, model_list) == 1)
     {
-        fread(&displayId, sizeof(uint32), 1, model_list);
-        fread(&name_length, sizeof(uint32), 1, model_list);
-
-        if (name_length >= sizeof(buff))
+        if (fread(&name_length, sizeof(uint32), 1, model_list) != 1 || name_length >= sizeof(buff) ||
+            fread(&buff, sizeof(char), name_length, model_list) != name_length)
         {
-            std::cout << "\nFile '" << GAMEOBJECT_MODELS << "' seems to be corrupted" << std::endl;
+            printf("ERROR: %s does not add up\n", listName.c_str());
+            success = false;
             break;
         }
 
-        fread(&buff, sizeof(char), name_length, model_list);
         std::string model_name(buff, name_length);
 
         WorldModel_Raw raw_model;
         if (!raw_model.Read((iSrcDir + "/" + model_name).c_str()))
-            continue;
+        {
+            printf("ERROR: display %u: the model %s could not be read\n", displayId, model_name.c_str());
+            success = false;
+            break;
+        }
 
         spawnedModelFiles.insert(model_name);
 
@@ -454,7 +521,7 @@ void TileAssembler::exportGameobjectModels()
     }
 
     fclose(model_list);
-    fclose(model_list_copy);
+    return closeWritten(model_list_copy, copyName, true) && success;
 }
 
 // temporary use defines to simplify read/check code (close file and return at fail)
