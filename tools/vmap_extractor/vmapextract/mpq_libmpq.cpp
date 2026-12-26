@@ -86,7 +86,8 @@ MPQFile::MPQFile(const char* filename):
         buffer = new char[size];
 
         //libmpq_file_getdata
-        libmpq__file_read(mpq_a, filenum, (unsigned char*)buffer, size, &transferred);
+        if (libmpq__file_read(mpq_a, filenum, (unsigned char*)buffer, size, &transferred) || transferred != size)
+            Fatal("could not read %s from the client's archives", filename);
         /*libmpq_file_getdata(&mpq_a, hash, fileno, (unsigned char*)buffer);*/
         return;
 

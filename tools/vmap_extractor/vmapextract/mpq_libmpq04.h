@@ -22,6 +22,8 @@
 
 #include "loadlib/loadlib.h"
 #include "libmpq/mpq.h"
+#include <algorithm>
+#include <string>
 #include <string.h>
 #include <ctype.h>
 #include <vector>
@@ -29,6 +31,8 @@
 #include <deque>
 
 using namespace std;
+
+void Fatal(const char* format, ...);       // vmapexport.cpp
 
 class MPQArchive
 {
@@ -46,26 +50,21 @@ class MPQArchive
             libmpq__off_t size, transferred;
             libmpq__file_size_unpacked(mpq_a, filenum, &size);
 
-            char* buffer = new char[size];
+            std::string names(static_cast<size_t>(size), '\0');
+            if (libmpq__file_read(mpq_a, filenum, (unsigned char*)&names[0], size, &transferred) || transferred != size)
+                Fatal("could not read the file list of an archive");
 
-            libmpq__file_read(mpq_a, filenum, (unsigned char*)buffer, size, &transferred);
-
-            char seps[] = "\n";
-            char* token;
-
-            token = strtok(buffer, seps);
-            uint32 counter = 0;
-            while ((token != NULL) && (counter < size))
+            // one name per line; the last line can be without a line end
+            for (size_t start = 0; start < names.size();)
             {
-                //cout << token << endl;
-                token[strlen(token) - 1] = 0;
-                string s = token;
-                filelist.push_back(s);
-                counter += strlen(token) + 2;
-                token = strtok(NULL, seps);
+                size_t const end = std::min(names.find('\n', start), names.size());
+                std::string name = names.substr(start, end - start);
+                if (!name.empty() && name.back() == '\r')
+                    name.pop_back();
+                if (!name.empty())
+                    filelist.push_back(name);
+                start = end + 1;
             }
-
-            delete[] buffer;
         }
 };
 typedef std::deque<MPQArchive*> ArchiveSet;
