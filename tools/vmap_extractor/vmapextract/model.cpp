@@ -72,6 +72,7 @@ bool Model::open(StringSet& failedPaths)
 
 void Model::ScaleRotateTranslate(float scale, Vec3D rot, float w, Vec3D pos)
 {
+    // The file has the turn as x y z w. WMOModelInstance::init reads the x as w and the rest as rot.
     Vec3D vdir(-rot.z,rot.x,rot.y);
     for (uint32 vpos = 0; vpos < header.nBoundingVertices; ++vpos)
     {
@@ -81,7 +82,7 @@ void Model::ScaleRotateTranslate(float scale, Vec3D rot, float w, Vec3D pos)
         vertices[vpos].z *= -scale;
         // Rotate
         Matrix m;
-        Quaternion q(vdir, w);
+        Quaternion q(vdir, -w); // with +w everything that tilts leans the other way
         m.quaternionRotate(q);
         vertices[vpos] = m * vertices[vpos];
         // Translate
