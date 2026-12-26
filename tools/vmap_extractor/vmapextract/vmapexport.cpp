@@ -249,6 +249,10 @@ bool ExtractSingleWmo(std::string const& path, std::string& name)
 
     froot.ConvertToVMAPRootWmo(output);
     int Wmo_nVertices = 0;
+    // by full path: World\\wmo\\transports\\zeppelin has another model with the same file name, and that one is right as it is
+    std::string lowerPath(fname);
+    strToLower(&lowerPath[0]);
+    bool const turnZeppelin = lowerPath == "world\\wmo\\transports\\transport_zeppelin\\transport_zeppelin.wmo";
     //printf("root has %d groups\n", froot->nGroups);
     if (froot.nGroups != 0)
     {
@@ -270,7 +274,7 @@ bool ExtractSingleWmo(std::string const& path, std::string& name)
                 break;
             }
 
-            if (localFile == "./Buildings/Transport_Zeppelin.wmo")
+            if (turnZeppelin)
                 FixZepp(fgroup);
 
             Wmo_nVertices += fgroup.ConvertToVMAPGroupWmo(output, &froot, preciseVectorData);
