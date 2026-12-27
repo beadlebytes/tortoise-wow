@@ -148,6 +148,9 @@ static bool isLowFace(const rcSpan* s, const rcSpan* face, const int foot, const
 // Marks one or two such cells in a row, if they lie in a straight line between a lower floor (foot) and
 // a higher floor (top) at most maxStep above it. A face that stands higher than the top (fence, wall,
 // counter) stays blocked. faces: the steep building triangles alone, on the same grid.
+// A marked cell counts as a model neighbour in filterLedgeSpans, so that filter can now close a terrain
+// foot on falling ground. At the outer border two-cell faces are one cell short: the filters after this
+// one need cell 1, whose foot or top can lie at -1. One-cell faces are exact.
 static int markLowDoorsteps(const int walkableHeight, const int maxStep, const rcHeightfield& faces, rcHeightfield& solid)
 {
     const int w = solid.width;
@@ -711,7 +714,7 @@ namespace MMAP
         }
 
         if (gLowDoorsteps)
-            printf("%s Low doorsteps: %d cells opened (tile borders count twice)\n", tileString, doorstepCells);
+            printf("%s Low doorsteps: %d cells marked, the ledge filter can still close them (tile borders count twice)\n", tileString, doorstepCells);
 
         // merge per tile poly and detail meshes
         rcPolyMesh** pmmerge = new rcPolyMesh * [TILES_PER_MAP * TILES_PER_MAP];
