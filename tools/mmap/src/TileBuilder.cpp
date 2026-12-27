@@ -132,6 +132,12 @@ static bool hasRoomBetween(const rcSpan* a, const rcSpan* b, const int walkableH
     return rcMin(topA, topB) - rcMax((int)a->smax, (int)b->smax) > walkableHeight;
 }
 
+// Floor a player walks on without sliding: neither blocked nor steep.
+static bool isNormalFloor(const rcSpan* s)
+{
+    return s->area == AREA_GROUND || s->area == AREA_GROUND_MODEL;
+}
+
 // A blocked span whose top is a steep building face, between the foot and the highest allowed step.
 static bool isLowFace(const rcSpan* s, const rcSpan* face, const int foot, const int maxStep)
 {
@@ -146,8 +152,8 @@ static bool isLowFace(const rcSpan* s, const rcSpan* face, const int foot, const
 // The face of a low doorstep can be too steep to be walkable. It melts into one span with the ground
 // under it, so rcFilterLowHangingWalkableObstacles finds no floor below it and the step stays shut.
 // Marks one or two such cells in a row, if they lie in a straight line between a lower floor (foot) and
-// a higher floor (top) at most maxStep above it. A face that stands higher than the top (fence, wall,
-// counter) stays blocked. faces: the steep building triangles alone, on the same grid.
+// a higher floor (top) at most maxStep above it. Both must be normal floor, not steep.
+// A face that stands higher than the top (fence, wall, counter) stays blocked. faces: the steep building triangles alone, on the same grid.
 // A marked cell counts as a model neighbour in filterLedgeSpans, so that filter can now close a terrain
 // foot on falling ground. At the outer border two-cell faces are one cell short: the filters after this
 // one need cell 1, whose foot or top can lie at -1. One-cell faces are exact.
@@ -164,7 +170,7 @@ static int markLowDoorsteps(const int walkableHeight, const int maxStep, const r
         {
             for (rcSpan* foot = solid.spans[x + y * w]; foot; foot = foot->next)
             {
-                if (foot->area == RC_NULL_AREA)
+                if (!isNormalFloor(foot))
                     continue;
                 const int low = (int)foot->smax;
 
@@ -195,7 +201,7 @@ static int markLowDoorsteps(const int walkableHeight, const int maxStep, const r
                             const int high = (int)b->smax;
                             if (b->area != RC_NULL_AREA)
                             {
-                                if (high > low && high <= low + maxStep && a->smax <= b->smax)
+                                if (isNormalFloor(b) && high > low && high <= low + maxStep && a->smax <= b->smax)
                                     found.insert(a);
                                 continue;
                             }
@@ -204,7 +210,7 @@ static int markLowDoorsteps(const int walkableHeight, const int maxStep, const r
 
                             for (rcSpan* top = solid.spans[cell[2]]; top; top = top->next)
                             {
-                                if (top->area != RC_NULL_AREA && (int)top->smax > low && (int)top->smax <= low + maxStep &&
+                                if (isNormalFloor(top) && (int)top->smax > low && (int)top->smax <= low + maxStep &&
                                     a->smax <= top->smax && b->smax <= top->smax && hasRoomBetween(b, top, walkableHeight))
                                 {
                                     found.insert(a);
