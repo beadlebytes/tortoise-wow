@@ -5,6 +5,7 @@
 
 bool gForceOutput = false;
 float gFloorUnderEdge = 0.0f;
+float gCellHeight = 0.0f;
 
 static const int NAVMESHSET_MAGIC = 'M' << 24 | 'S' << 16 | 'E' << 8 | 'T'; //'MSET';
 static const int NAVMESHSET_VERSION = 1;
@@ -362,6 +363,8 @@ namespace MMAP
         // Prevent z overflow at big heights. We need at least 0.16 to handle teldrassil.
         if (continent)
             config.ch = 0.25f;
+        if (gCellHeight > 0.0f)
+            config.ch = gCellHeight;
         config.walkableSlopeAngle = BuildSettings != nullptr ? BuildSettings->WalkableSlopeAngle : 75.0f;
         config.walkableHeight = (int)ceilf(agentHeight / config.ch);
         config.walkableClimb = (int)floorf(agentMaxClimbModelTerrainTransition / config.ch); // For models
@@ -381,6 +384,22 @@ namespace MMAP
         config.detailSampleMaxError = 0.5f; // Vertical precision
         int inWaterGround = config.walkableHeight;
         int stepForGroundInheriteWater = (int)ceilf(30.0f / config.ch);
+
+        if (gCellHeight > 0.0f)
+        {
+            // Climb limits are cut to whole steps, so another step can need other limits in the settings file.
+            printf("%s Height step %.3f: stand %d steps (%.2f), climb model %d (%.2f), climb terrain %d (%.2f), water %d (%.2f)\n", tileString, config.ch,
+                config.walkableHeight, config.walkableHeight * config.ch,
+                (int)walkableClimbModelTransition, walkableClimbModelTransition * config.ch,
+                (int)walkableClimbTerrain, walkableClimbTerrain * config.ch,
+                stepForGroundInheriteWater, stepForGroundInheriteWater * config.ch);
+            // Higher spans would all be cut to the top step.
+            if ((bmax[1] - bmin[1]) / config.ch >= float(RC_SPAN_MAX_HEIGHT))
+            {
+                printf("%s Failed: %.0f yards high, too many height steps, tile skipped!\n", tileString, bmax[1] - bmin[1]);
+                return;
+            }
+        }
 
         bool bShouldIncludeWalkableLimitOnRasterize = BuildSettings != nullptr ? BuildSettings->bIncludeLimitsOnRasterizeTriangles : false;
 
