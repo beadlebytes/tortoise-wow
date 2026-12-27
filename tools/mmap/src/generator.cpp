@@ -25,6 +25,7 @@
 
 extern bool gForceOutput;
 extern float gFloorUnderEdge;
+extern bool gLowDoorsteps;
 extern bool gDoNotFilterDeepWater;
 extern std::string gMapSettingsFilename;
 
@@ -89,6 +90,7 @@ void printUsage()
     printf("--force : Generate mmtiles even if it's already exist.\n");
     printf("--doNotFilterDeepWater : Generate navmesh on deep water.\n");
     printf("--floorUnderEdge [#] : Keep floor walkable under an edge at most this many yards above it, 0 to 1 (default 0 = off). Rounded down to height steps: 0.25 yards on maps 0 and 1, 0.1 elsewhere; under one step it is off.\n");
+    printf("--lowDoorsteps : Open low doorsteps of buildings whose face is too steep to walk on, up to the model climb of the settings file (default off).\n");
     printf("--offMeshInput [file.*] : Path to file containing off mesh connections data.\n\n");
     printf("Example:\nmovemapgen (generate all mmap with default arg\n"
            "movemapgen 0 (generate map 0)\n"
@@ -256,6 +258,10 @@ bool handleArgs(int argc, char** argv,
                 return false;
             }
             gFloorUnderEdge = yards;
+        }
+        else if (strcmp(argv[i], "--lowDoorsteps") == 0)
+        {
+            gLowDoorsteps = true;
         }
         else if (strcmp(argv[i], "--offMeshInput") == 0)
         {

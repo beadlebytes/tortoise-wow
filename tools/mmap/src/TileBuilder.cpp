@@ -5,6 +5,8 @@
 
 bool gForceOutput = false;
 float gFloorUnderEdge = 0.0f;
+// Opens low, steep doorsteps of buildings, see markLowDoorsteps. Off by default.
+bool gLowDoorsteps = false;
 
 static const int NAVMESHSET_MAGIC = 'M' << 24 | 'S' << 16 | 'E' << 8 | 'T'; //'MSET';
 static const int NAVMESHSET_VERSION = 1;
@@ -119,6 +121,103 @@ bool IsModelArea(int area)
         return true;
     }
     return false;
+}
+
+// Room for the body when stepping from one span to the other, same limit as in filterLedgeSpans.
+static bool hasRoomBetween(const rcSpan* a, const rcSpan* b, const int walkableHeight)
+{
+    const int MAX_HEIGHT = 0xffff;
+    const int topA = a->next ? (int)a->next->smin : MAX_HEIGHT;
+    const int topB = b->next ? (int)b->next->smin : MAX_HEIGHT;
+    return rcMin(topA, topB) - rcMax((int)a->smax, (int)b->smax) > walkableHeight;
+}
+
+// A blocked span whose top is a steep building face, between the foot and the highest allowed step.
+static bool isLowFace(const rcSpan* s, const rcSpan* face, const int foot, const int maxStep)
+{
+    if (s->area != RC_NULL_AREA || (int)s->smax < foot || (int)s->smax > foot + maxStep)
+        return false;
+    for (; face; face = face->next)
+        if (face->smax == s->smax)
+            return true;
+    return false;
+}
+
+// The face of a low doorstep can be too steep to be walkable. It melts into one span with the ground
+// under it, so rcFilterLowHangingWalkableObstacles finds no floor below it and the step stays shut.
+// Marks one or two such cells in a row, if they lie in a straight line between a lower floor (foot) and
+// a higher floor (top) at most maxStep above it. A face that stands higher than the top (fence, wall,
+// counter) stays blocked. faces: the steep building triangles alone, on the same grid.
+static int markLowDoorsteps(const int walkableHeight, const int maxStep, const rcHeightfield& faces, rcHeightfield& solid)
+{
+    const int w = solid.width;
+    const int h = solid.height;
+    // Marked at the end, so that a marked cell never serves as foot or top of the next one.
+    std::set<rcSpan*> found;
+
+    for (int y = 0; y < h; ++y)
+    {
+        for (int x = 0; x < w; ++x)
+        {
+            for (rcSpan* foot = solid.spans[x + y * w]; foot; foot = foot->next)
+            {
+                if (foot->area == RC_NULL_AREA)
+                    continue;
+                const int low = (int)foot->smax;
+
+                for (int dir = 0; dir < 4; ++dir)
+                {
+                    int cell[3];
+                    int cells = 0;
+                    for (int i = 1; i <= 3; ++i)
+                    {
+                        const int cx = x + i * rcGetDirOffsetX(dir);
+                        const int cy = y + i * rcGetDirOffsetY(dir);
+                        if (cx < 0 || cy < 0 || cx >= w || cy >= h)
+                            break;
+                        cell[cells++] = cx + cy * w;
+                    }
+                    if (cells < 2)
+                        continue;
+
+                    for (rcSpan* a = solid.spans[cell[0]]; a; a = a->next)
+                    {
+                        if (!isLowFace(a, faces.spans[cell[0]], low, maxStep) || !hasRoomBetween(foot, a, walkableHeight))
+                            continue;
+
+                        for (rcSpan* b = solid.spans[cell[1]]; b; b = b->next)
+                        {
+                            if (!hasRoomBetween(a, b, walkableHeight))
+                                continue;
+                            const int high = (int)b->smax;
+                            if (b->area != RC_NULL_AREA)
+                            {
+                                if (high > low && high <= low + maxStep && a->smax <= b->smax)
+                                    found.insert(a);
+                                continue;
+                            }
+                            if (cells < 3 || !isLowFace(b, faces.spans[cell[1]], low, maxStep))
+                                continue;
+
+                            for (rcSpan* top = solid.spans[cell[2]]; top; top = top->next)
+                            {
+                                if (top->area != RC_NULL_AREA && (int)top->smax > low && (int)top->smax <= low + maxStep &&
+                                    a->smax <= top->smax && b->smax <= top->smax && hasRoomBetween(b, top, walkableHeight))
+                                {
+                                    found.insert(a);
+                                    found.insert(b);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for (std::set<rcSpan*>::iterator it = found.begin(); it != found.end(); ++it)
+        (*it)->area = AREA_GROUND_MODEL;
+    return (int)found.size();
 }
 
 void filterLedgeSpans(const int walkableHeight, const int walkableClimbTransition, const int walkableClimbTerrain,
@@ -393,6 +492,8 @@ namespace MMAP
         tileCfg.width = config.tileSize + config.borderSize * 2;
         tileCfg.height = config.tileSize + config.borderSize * 2;
 
+        int doorstepCells = 0;
+
         // build all tiles
         for (int y = 0; y < TILES_PER_MAP; ++y)
         {
@@ -440,6 +541,7 @@ namespace MMAP
                 // - Also we want to remove under-terrain triangles
                 unsigned char* areas = new unsigned char[tTriCount];
                 memset(areas, 0, tTriCount * sizeof(unsigned char));
+                std::vector<int> faceTris; // steep building triangles, only filled with gLowDoorsteps
                 float norm[3];
                 const float playerClimbLimit = cosf(52.0f / 180.0f * RC_PI);
                 const float maxClimbLimitTerrain = cosf(75.0f / 180.0f * RC_PI);
@@ -458,6 +560,8 @@ namespace MMAP
                         areas[i] = AREA_GROUND;
                     else if (norm[1] > climbHardLimit)
                         areas[i] = AREA_STEEP_SLOPE;
+                    if (gLowDoorsteps && !terrain && !areas[i])
+                        faceTris.insert(faceTris.end(), tri, tri + 3);
                     if (!terrain)
                     {
                         switch (areas[i])
@@ -504,7 +608,23 @@ namespace MMAP
                 // (Why? No idea, ask Blizzard. Empirically confirmed on retail)
                 // 5.1 walkableClimbTerrain >= walkableClimbModelTransition so do it first
                 rcFilterLowHangingWalkableObstacles(m_rcContext, walkableClimbTerrain, *tile.solid);
-                // 5.2 maps <-> vmaps transition
+                // 5.2 low, steep doorsteps; after 5.1 and before the ledge filter, which still judges the marked cells
+                if (!faceTris.empty())
+                {
+                    rcHeightfield* faces = rcAllocHeightfield();
+                    if (!faces || !rcCreateHeightfield(m_rcContext, *faces, tileCfg.width, tileCfg.height, tileCfg.bmin, tileCfg.bmax, tileCfg.cs, tileCfg.ch))
+                    {
+                        rcFreeHeightField(faces);
+                        printf("%s Failed building doorstep heightfield!              \n", tileString);
+                        continue;
+                    }
+                    const int faceCount = (int)faceTris.size() / 3;
+                    std::vector<unsigned char> faceAreas(faceCount, (unsigned char)RC_NULL_AREA);
+                    rcRasterizeTriangles(m_rcContext, tVerts, tVertCount, faceTris.data(), faceAreas.data(), faceCount, *faces, 0);
+                    doorstepCells += markLowDoorsteps(tileCfg.walkableHeight, walkableClimbModelTransition, *faces, *tile.solid);
+                    rcFreeHeightField(faces);
+                }
+                // 5.3 maps <-> vmaps transition
                 filterLedgeSpans(tileCfg.walkableHeight, walkableClimbModelTransition, walkableClimbTerrain, *tile.solid);
                 //rcFilterLedgeSpans(m_rcContext, tileCfg.walkableHeight, walkableClimbTerrain, *tile.solid); // Default recast code
 
@@ -589,6 +709,9 @@ namespace MMAP
                 tile.cset = nullptr;
             }
         }
+
+        if (gLowDoorsteps)
+            printf("%s Low doorsteps: %d cells opened (tile borders count twice)\n", tileString, doorstepCells);
 
         // merge per tile poly and detail meshes
         rcPolyMesh** pmmerge = new rcPolyMesh * [TILES_PER_MAP * TILES_PER_MAP];
