@@ -53,6 +53,7 @@ set(SOURCES
     ./src/IntermediateValues.h
     ./src/MapBuilder.h
     ./src/MMapCommon.h
+    ./src/SquareSeams.h
     ./src/TerrainBuilder.h
     ./src/TileBuilder.h
 )

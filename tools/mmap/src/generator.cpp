@@ -24,6 +24,7 @@
 #endif
 
 extern bool gForceOutput;
+extern bool gJoinSquares;
 extern float gFloorUnderEdge;
 extern bool gDoNotFilterDeepWater;
 extern std::string gMapSettingsFilename;
@@ -85,6 +86,7 @@ void printUsage()
     printf("--debugOutput [true|false] : create debugging files for use with RecastDemo\n");
     printf("--bigBaseUnit [true|false] : Generate tile/map using bigger basic unit.\n");
     printf("--quick : Does not remove undermap positions ... But generates way more quickly.\n");
+    printf("--joinSquares : Give the small squares inside a tile the same corners on the line they share, so floor doesn't stay apart there.\n");
     printf("--silent : Make script friendly. No wait for user input, error, completion.\n");
     printf("--force : Generate mmtiles even if it's already exist.\n");
     printf("--doNotFilterDeepWater : Generate navmesh on deep water.\n");
@@ -225,6 +227,10 @@ bool handleArgs(int argc, char** argv,
 		{
             gDoNotFilterDeepWater = true;
 		}
+        else if (strcmp(argv[i], "--joinSquares") == 0)
+        {
+            gJoinSquares = true;
+        }
         else if (strcmp(argv[i], "--quick") == 0)
         {
             quick = true;

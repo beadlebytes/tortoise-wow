@@ -1,10 +1,12 @@
 #include "TileBuilder.h"
 #include "MapBuilder.h"
+#include "SquareSeams.h"
 #include "Maps/GridMapDefines.h"
 
 
 bool gForceOutput = false;
 float gFloorUnderEdge = 0.0f;
+bool gJoinSquares = false;
 
 static const int NAVMESHSET_MAGIC = 'M' << 24 | 'S' << 16 | 'E' << 8 | 'T'; //'MSET';
 static const int NAVMESHSET_VERSION = 1;
@@ -393,6 +395,35 @@ namespace MMAP
         tileCfg.width = config.tileSize + config.borderSize * 2;
         tileCfg.height = config.tileSize + config.borderSize * 2;
 
+        // Polygons and height details of one square, from its outlines.
+        auto finishSquare = [&](Tile& tile)
+        {
+            // build polymesh
+            tile.pmesh = rcAllocPolyMesh();
+            if (!tile.pmesh || !rcBuildPolyMesh(m_rcContext, *tile.cset, tileCfg.maxVertsPerPoly, *tile.pmesh))
+            {
+                printf("%s Failed building polymesh!                          \n", tileString);
+                return;
+            }
+
+            tile.dmesh = rcAllocPolyMeshDetail();
+            if (!tile.dmesh || !rcBuildPolyMeshDetail(m_rcContext, *tile.pmesh, *tile.chf, tileCfg.detailSampleDist, tileCfg.detailSampleMaxError, *tile.dmesh))
+            {
+                printf("%s Failed building polymesh detail!                   \n", tileString);
+                return;
+            }
+
+            // free those up
+            // we may want to keep them in the future for debug
+            // but right now, we don't have the code to merge them
+            rcFreeHeightField(tile.solid);
+            tile.solid = nullptr;
+            rcFreeCompactHeightfield(tile.chf);
+            tile.chf = nullptr;
+            rcFreeContourSet(tile.cset);
+            tile.cset = nullptr;
+        };
+
         // build all tiles
         for (int y = 0; y < TILES_PER_MAP; ++y)
         {
@@ -560,34 +591,41 @@ namespace MMAP
                 if (!tile.cset || !rcBuildContours(m_rcContext, *tile.chf, tileCfg.maxSimplificationError, tileCfg.maxEdgeLen, *tile.cset))
                 {
                     printf("%s Failed building contours!                          \n", tileString);
+                    rcFreeContourSet(tile.cset);
+                    tile.cset = nullptr;
                     continue;
                 }
 
-                // build polymesh
-                tile.pmesh = rcAllocPolyMesh();
-                if (!tile.pmesh || !rcBuildPolyMesh(m_rcContext, *tile.cset, tileCfg.maxVertsPerPoly, *tile.pmesh))
+                if (gJoinSquares)
                 {
-                    printf("%s Failed building polymesh!                          \n", tileString);
+                    // the square waits for its neighbours' outlines, see below
+                    rcFreeHeightField(tile.solid);
+                    tile.solid = nullptr;
                     continue;
                 }
 
-                tile.dmesh = rcAllocPolyMeshDetail();
-                if (!tile.dmesh || !rcBuildPolyMeshDetail(m_rcContext, *tile.pmesh, *tile.chf, tileCfg.detailSampleDist, tileCfg.detailSampleMaxError, *tile.dmesh))
-                {
-                    printf("%s Failed building polymesh detail!                   \n", tileString);
-                    continue;
-                }
-
-                // free those up
-                // we may want to keep them in the future for debug
-                // but right now, we don't have the code to merge them
-                rcFreeHeightField(tile.solid);
-                tile.solid = nullptr;
-                rcFreeCompactHeightfield(tile.chf);
-                tile.chf = nullptr;
-                rcFreeContourSet(tile.cset);
-                tile.cset = nullptr;
+                finishSquare(tile);
             }
+
+            if (!gJoinSquares)
+                continue;
+
+            // This row's outlines are complete: join them with each other and with the row before.
+            // After that nothing changes the row before any more, so finish it. Two rows are in memory at most.
+            for (int x = 0; x < TILES_PER_MAP; ++x)
+            {
+                rcContourSet* cset = tiles[x + y * TILES_PER_MAP].cset;
+                rcContourSet* left = x ? tiles[x - 1 + y * TILES_PER_MAP].cset : nullptr;
+                rcContourSet* before = y ? tiles[x + (y - 1) * TILES_PER_MAP].cset : nullptr;
+                if ((cset && left && !joinSquares(*left, *cset, 0, config.tileSize)) ||
+                    (cset && before && !joinSquares(*before, *cset, 2, config.tileSize)))
+                    printf("%s Failed joining squares!                            \n", tileString);
+            }
+            for (int row = y ? y - 1 : y; row <= y; ++row)
+                if (row < y || y == TILES_PER_MAP - 1)
+                    for (int x = 0; x < TILES_PER_MAP; ++x)
+                        if (tiles[x + row * TILES_PER_MAP].cset)
+                            finishSquare(tiles[x + row * TILES_PER_MAP]);
         }
 
         // merge per tile poly and detail meshes
