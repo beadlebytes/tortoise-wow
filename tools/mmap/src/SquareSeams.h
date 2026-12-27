@@ -22,13 +22,44 @@ namespace MMAP
         int height; // height steps
     };
 
-    // Does this outline run over the corner? Reads the outline as it was before it was simplified, so every cell counts.
-    inline bool seamFloorAt(rcContour const& cont, int axis, int line, SeamCorner const& corner, int& height)
+    // Part of an outline as it was before it was simplified: from this raw point on, so many points.
+    struct SeamStretch
     {
-        int best = kSeamHeightSteps + 1;
+        int first;
+        int count;
+    };
+
+    // The raw points an edge stands for. An outline can pass the same cells on two floors, so an edge may only
+    // look at its own stretch. If a point is there twice, the shortest way from p to q counts.
+    inline SeamStretch seamStretch(rcContour const& cont, int const* p, int const* q)
+    {
+        auto same = [&cont](int i, int const* v)
+        {
+            int const* raw = &cont.rverts[i * 4];
+            return raw[0] == v[0] && raw[1] == v[1] && raw[2] == v[2];
+        };
+        SeamStretch best = { 0, 0 };
         for (int i = 0; i < cont.nrverts; ++i)
         {
-            int const* v = &cont.rverts[i * 4];
+            if (!same(i, p))
+                continue;
+            for (int n = 1; n < cont.nrverts && (!best.count || n + 1 < best.count); ++n)
+                if (same((i + n) % cont.nrverts, q))
+                {
+                    best = { i, n + 1 };
+                    break;
+                }
+        }
+        return best;
+    }
+
+    // Does this stretch of the outline run over the corner? Every cell counts, not only the simplified corners.
+    inline bool seamFloorAt(rcContour const& cont, SeamStretch const& stretch, int axis, int line, SeamCorner const& corner, int& height)
+    {
+        int best = kSeamHeightSteps + 1;
+        for (int n = 0; n < stretch.count; ++n)
+        {
+            int const* v = &cont.rverts[(stretch.first + n) % cont.nrverts * 4];
             if (v[axis] != line || v[2 - axis] != corner.along)
                 continue;
             int const gap = std::abs(v[1] - corner.height);
@@ -65,7 +96,7 @@ namespace MMAP
                     continue;
                 int height = 0;
                 for (int o = 0; o < other.nconts; ++o)
-                    if (seamFloorAt(other.conts[o], axis, otherLine, { v[2 - axis], v[1] }, height))
+                    if (seamFloorAt(other.conts[o], { 0, other.conts[o].nrverts }, axis, otherLine, { v[2 - axis], v[1] }, height))
                     {
                         v[3] &= ~RC_BORDER_VERTEX;
                         break;
@@ -78,18 +109,6 @@ namespace MMAP
         for (int c = 0; c < set.nconts; ++c)
         {
             rcContour& cont = set.conts[c];
-            std::vector<SeamCorner> shared; // corners of the other side that this outline runs over
-            for (SeamCorner const& corner : corners)
-            {
-                int height = 0;
-                if (seamFloorAt(cont, axis, line, corner, height))
-                    shared.push_back({ corner.along, height });
-            }
-            if (shared.empty())
-                continue;
-            std::sort(shared.begin(), shared.end(), [](SeamCorner const& a, SeamCorner const& b) { return a.along < b.along; });
-            shared.erase(std::unique(shared.begin(), shared.end(), [](SeamCorner const& a, SeamCorner const& b) { return a.along == b.along; }), shared.end());
-
             std::vector<int> verts;
             for (int i = 0; i < cont.nverts; ++i)
             {
@@ -99,11 +118,18 @@ namespace MMAP
                 if (p[axis] != line || q[axis] != line)
                     continue;
                 int const from = p[2 - axis], to = q[2 - axis];
-                for (size_t n = 0; n < shared.size(); ++n)
+                SeamStretch const stretch = seamStretch(cont, p, q);
+                std::vector<SeamCorner> shared; // corners of the other side that this edge runs over
+                for (SeamCorner const& corner : corners)
                 {
-                    SeamCorner const& corner = from < to ? shared[n] : shared[shared.size() - 1 - n];
-                    if (corner.along <= std::min(from, to) || corner.along >= std::max(from, to))
-                        continue;
+                    int height = 0;
+                    if (corner.along > std::min(from, to) && corner.along < std::max(from, to) && seamFloorAt(cont, stretch, axis, line, corner, height))
+                        shared.push_back({ corner.along, height });
+                }
+                std::sort(shared.begin(), shared.end(), [from, to](SeamCorner const& a, SeamCorner const& b) { return from < to ? a.along < b.along : a.along > b.along; });
+                shared.erase(std::unique(shared.begin(), shared.end(), [](SeamCorner const& a, SeamCorner const& b) { return a.along == b.along; }), shared.end());
+                for (SeamCorner const& corner : shared)
+                {
                     int added[4];
                     added[axis] = line;
                     added[1] = corner.height;
