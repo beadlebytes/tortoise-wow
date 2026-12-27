@@ -19,6 +19,9 @@
 #include "MMapCommon.h"
 #include "MapBuilder.h"
 
+#include <fstream>
+#include <set>
+
 #ifdef WIN32
 #include <direct.h>
 #endif
@@ -27,8 +30,39 @@ extern bool gForceOutput;
 extern float gFloorUnderEdge;
 extern bool gDoNotFilterDeepWater;
 extern std::string gMapSettingsFilename;
+extern std::set<std::string> gKeepGroundUnder;
+extern std::string KeepGroundName(std::string name);
 
 using namespace MMAP;
+
+// one building model per line, such as Trolltent.wmo; empty lines and lines starting with # are left out
+bool loadKeepGroundUnder(char const* path)
+{
+    std::ifstream file(path);
+    std::string line;
+    while (std::getline(file, line))
+    {
+        if (line.compare(0, 3, "\xEF\xBB\xBF") == 0) // written with a byte order mark
+            line.erase(0, 3);
+        size_t const first = line.find_first_not_of(" \t\r");
+        if (first == std::string::npos || line[first] == '#')
+            continue;
+        std::string const name = KeepGroundName(line.substr(first, line.find_last_not_of(" \t\r") - first + 1));
+        if (name.size() < 5 || name.compare(name.size() - 4, 4, ".wmo") != 0)
+        {
+            printf("--keepGroundUnder: '%s' is not a building model (.wmo)\n", line.c_str());
+            return false;
+        }
+        gKeepGroundUnder.insert(name);
+    }
+    if (gKeepGroundUnder.empty())
+    {
+        printf("--keepGroundUnder: no building models in '%s'\n", path);
+        return false;
+    }
+    printf("Ground stays under %u building models\n", uint32(gKeepGroundUnder.size()));
+    return true;
+}
 
 bool checkDirectories(bool debugOutput)
 {
@@ -89,6 +123,7 @@ void printUsage()
     printf("--force : Generate mmtiles even if it's already exist.\n");
     printf("--doNotFilterDeepWater : Generate navmesh on deep water.\n");
     printf("--floorUnderEdge [#] : Keep floor walkable under an edge at most this many yards above it, 0 to 1 (default 0 = off). Rounded down to height steps: 0.25 yards on maps 0 and 1, 0.1 elsewhere; under one step it is off.\n");
+    printf("--keepGroundUnder [file.*] : List of building models (.wmo), one per line, that keep the ground under them: tents, bridges, platforms. A ~Set1, ~Set2 ending doesn't count. Without it, ground under any building is removed.\n");
     printf("--offMeshInput [file.*] : Path to file containing off mesh connections data.\n\n");
     printf("Example:\nmovemapgen (generate all mmap with default arg\n"
            "movemapgen 0 (generate map 0)\n"
@@ -256,6 +291,12 @@ bool handleArgs(int argc, char** argv,
                 return false;
             }
             gFloorUnderEdge = yards;
+        }
+        else if (strcmp(argv[i], "--keepGroundUnder") == 0)
+        {
+            param = argv[++i];
+            if (!param || !loadKeepGroundUnder(param))
+                return false;
         }
         else if (strcmp(argv[i], "--offMeshInput") == 0)
         {

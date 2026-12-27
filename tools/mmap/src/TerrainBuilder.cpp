@@ -16,7 +16,10 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
+#include <algorithm>
 #include <cassert>
+#include <cctype>
+#include <set>
 #include "TerrainBuilder.h"
 #include "MMapCommon.h"
 #include "MapBuilder.h"
@@ -27,6 +30,20 @@
 bool gDoNotFilterDeepWater = false;
 
 std::string gMapSettingsFilename;
+
+// Buildings that keep the ground under them (--keepGroundUnder), lower case, without a "~Set<number>" ending. Filled before the build threads start, only read after.
+std::set<std::string> gKeepGroundUnder;
+
+// "Dsnightelfsmallhouse2~Set1.wmo" -> "dsnightelfsmallhouse2.wmo". Any other "~" belongs to the name: Farm~Human_Farm~Cd7F91Cb.wmo is not Farm.wmo.
+std::string KeepGroundName(std::string name)
+{
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    size_t const set = name.rfind("~set");
+    size_t const ext = name.rfind('.');
+    if (set != std::string::npos && ext != std::string::npos && ext > set + 4 && name.find_first_not_of("0123456789", set + 4) == ext)
+        name.erase(set, ext - set);
+    return name;
+}
 
 namespace MMAP
 {
@@ -776,6 +793,7 @@ namespace MMAP
         float* terrainInsideModelsVerts = new float[meshData.solidVerts.size()];
         for (int i = 0; i < meshData.solidVerts.size(); ++i)
             terrainInsideModelsVerts[i] = -1.0f;
+        uint32 keptUnder = 0;
         for (uint32 i = 0; i < count; ++i)
         {
             ModelInstance instance = models[i];
@@ -784,6 +802,13 @@ namespace MMAP
             std::shared_ptr<WorldModel> worldModel = instance.getWorldModel();
             if (!worldModel)
                 continue;
+
+            // open buildings (tents, bridges, platforms) stand on the ground: leave it there
+            if (!gKeepGroundUnder.empty() && gKeepGroundUnder.count(KeepGroundName(instance.name)))
+            {
+                ++keptUnder;
+                continue;
+            }
 
             vector<GroupModel> groupModels;
             worldModel->getGroupModels(groupModels);
@@ -825,6 +850,8 @@ namespace MMAP
                     }
                 }
         }
+        if (keptUnder)
+            printf("[Map %03u] [%02u,%02u]: ground kept under %u listed buildings in or near it\n", mapID, tileX, tileY, keptUnder);
         /// Correct triangles partially under models
         for (int i = 0; i < mapTrisCount / 3; ++i)
         {
