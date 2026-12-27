@@ -213,6 +213,13 @@ vmap.petLOS = 1
 
 mmap.enabled = 1
 
+# mmap.KeepHeightOffFloor. What a path does where the walking map gives no height: at a step on the edge of a floor,
+# or at the far end of an off-mesh link. 0 = as before: the step is raised by 0.5 yd each time, and at a link the
+# whole path fails (default); 1 = a step at an unchanged height stays there, and a link's end keeps the link's own height.
+# Read once at start. Counts, with 0 and 1: the COREPROF "path heights" line (with Diag.CoreProfile.IntervalSec).
+
+mmap.KeepHeightOffFloor = 0
+
 # Collision.Models.Unload. Free model when no one uses it anymore.
 
 Collision.Models.Unload = 1

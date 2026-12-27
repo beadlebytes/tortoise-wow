@@ -24,8 +24,10 @@
 #include "Map.h"
 #include "Transport.h"
 #include "VMapFactory.h"
+#include "Config/Config.h"
 
 #include <array>
+#include <atomic>
 #include <tuple>
 
 #include "Detour/Include/DetourCommon.h"
@@ -43,6 +45,18 @@ auto NoMovementAreas = make_array<restricted_movement_t>(
     std::make_tuple(1u, 5128u, 5121u), // Jagged Isles, Tel'Abim
     std::make_tuple(1u, 5129u, 5121u) // The Washing Shore, Tel'Abim
 );
+
+// How often findSmoothPath found no floor height, at a step and at the far end of an off-mesh link. Counted with the
+// fix on and off; the COREPROF window (Map.cpp) prints and clears them.
+std::atomic<uint64> g_pathStepNoHeight{0};
+std::atomic<uint64> g_pathLinkEndNoHeight{0};
+
+// mmap.KeepHeightOffFloor, read once at start.
+bool PathKeepHeightOffFloor()
+{
+    static bool const enabled = sConfig.GetBoolDefault("mmap.KeepHeightOffFloor", false);
+    return enabled;
+}
 
 ////////////////// PathInfo //////////////////
 PathInfo::PathInfo(const Unit* owner) :
@@ -932,7 +946,14 @@ dtStatus PathInfo::findSmoothPath(const float* startPos, const float* endPos,
         npolys = fixupShortcuts(polys, npolys, m_navMeshQuery);
 
         if (dtStatusFailed(m_navMeshQuery->getPolyHeight(polys[0], result, &result[1])))
+        {
             DEBUG_LOG("Cannot find height at position X: %f Y: %f Z: %f for %s", result[2], result[0], result[1], srcName());
+            g_pathStepNoHeight.fetch_add(1, std::memory_order_relaxed);
+            // The 0.5 is already in when the height did not change: adding it again at every such step takes the
+            // path away from the floor, and so from a link that starts there.
+            if (PathKeepHeightOffFloor() && fabsf(result[1] - moveTgt[1]) < 0.001f)
+                result[1] -= 0.5f;
+        }
 
         result[1] += 0.5f;
         dtVcopy(iterPos, result);
@@ -985,8 +1006,13 @@ dtStatus PathInfo::findSmoothPath(const float* startPos, const float* endPos,
                 // Move position at the other side of the off-mesh link.
                 dtVcopy(iterPos, endPos);
 
+                // The far end may lie just beside its floor polygon: then the link's own height is good enough.
                 if (dtStatusFailed(m_navMeshQuery->getPolyHeight(polys[0], iterPos, &iterPos[1])))
-                    return DT_FAILURE;
+                {
+                    g_pathLinkEndNoHeight.fetch_add(1, std::memory_order_relaxed);
+                    if (!PathKeepHeightOffFloor())
+                        return DT_FAILURE;
+                }
 
                 iterPos[1] += 0.2f;
             }

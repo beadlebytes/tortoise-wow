@@ -748,6 +748,11 @@ extern std::atomic<uint64> g_playerSaves;
 extern std::atomic<uint64> g_playerSaveUs;
 extern std::atomic<uint64> g_playerSaveMaxUs;
 
+// PathFinder.cpp: path steps and link ends without a floor height (mmap.KeepHeightOffFloor).
+extern std::atomic<uint64> g_pathStepNoHeight;
+extern std::atomic<uint64> g_pathLinkEndNoHeight;
+extern bool PathKeepHeightOffFloor();
+
 // Own-cell passes (a sleeper's reach 0), all maps; the COREPROF window prints and clears it.
 std::atomic<uint64> g_cellSleepPasses{0};
 
@@ -2998,6 +3003,10 @@ void Map::Update(uint32 t_diff)
                     (unsigned long long)createSkipped, (unsigned long long)destroySkipped);
                 sLog.out(LOG_PERFORMANCE, "COREPROF cell sleep (all maps, %.1f s): %llu own-cell passes",
                     windowMs / 1000.0, (unsigned long long)g_cellSleepPasses.exchange(0, std::memory_order_relaxed));
+                sLog.out(LOG_PERFORMANCE, "COREPROF path heights (all maps, %.1f s, keep %u): no floor height at %llu steps, %llu link ends",
+                    windowMs / 1000.0, PathKeepHeightOffFloor() ? 1 : 0,
+                    (unsigned long long)g_pathStepNoHeight.exchange(0, std::memory_order_relaxed),
+                    (unsigned long long)g_pathLinkEndNoHeight.exchange(0, std::memory_order_relaxed));
                 uint64 const wLoads = g_whisperLoads.exchange(0, std::memory_order_relaxed);
                 uint64 const wUs = g_whisperLoadUs.exchange(0, std::memory_order_relaxed);
                 sLog.out(LOG_PERFORMANCE, "COREPROF whisper targets (%.1f s): loads %llu, sum %llu us, max %llu us | headless skipped %llu",
