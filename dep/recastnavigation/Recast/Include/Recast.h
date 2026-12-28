@@ -1178,10 +1178,13 @@ bool rcMergePolyMeshes(rcContext* ctx, rcPolyMesh** meshes, const int nmeshes, r
 ///  @param[in]		sampleMaxError	The maximum distance the detail mesh surface should deviate from 
 ///  								heightfield data. [Limit: >=0] [Units: wu]
 ///  @param[out]	dmesh			The resulting detail mesh.  (Must be pre-allocated.)
+///  @param[in]		borderSampleDist	The sample distances of the meshes beside this one, in order -x, +x, -z, +z. An edge on
+///  								that border uses the larger distance of the two, so both sides get the same samples. 
+///  								Null: every edge uses @p sampleDist.
 ///  @returns True if the operation completed successfully.
 bool rcBuildPolyMeshDetail(rcContext* ctx, const rcPolyMesh& mesh, const rcCompactHeightfield& chf,
 						   const float sampleDist, const float sampleMaxError,
-						   rcPolyMeshDetail& dmesh);
+						   rcPolyMeshDetail& dmesh, const float* borderSampleDist = 0);
 
 /// Copies the poly mesh data from src to dst.
 ///  @ingroup recast

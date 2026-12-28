@@ -636,7 +636,7 @@ inline float getJitterY(const int i)
 }
 
 static bool buildPolyDetail(rcContext* ctx, const float* in, const int nin,
-							const float sampleDist, const float sampleMaxError,
+							const float sampleDist, const float* edgeSampleDist, const float sampleMaxError,
 							const int heightSearchRadius, const rcCompactHeightfield& chf,
 							const rcHeightPatch& hp, float* verts, int& nverts,
 							rcIntArray& tris, rcIntArray& edges, rcIntArray& samples)
@@ -695,7 +695,7 @@ static bool buildPolyDetail(rcContext* ctx, const float* in, const int nin,
 			float dy = vi[1] - vj[1];
 			float dz = vi[2] - vj[2];
 			float d = sqrtf(dx*dx + dz*dz);
-			int nn = 1 + (int)floorf(d/sampleDist);
+			int nn = 1 + (int)floorf(d/edgeSampleDist[j]);
 			if (nn >= MAX_VERTS_PER_EDGE) nn = MAX_VERTS_PER_EDGE-1;
 			if (nverts+nn >= MAX_VERTS)
 				nn = MAX_VERTS-1-nverts;
@@ -1170,7 +1170,7 @@ static unsigned char getTriFlags(const float* va, const float* vb, const float* 
 /// @see rcAllocPolyMeshDetail, rcPolyMesh, rcCompactHeightfield, rcPolyMeshDetail, rcConfig
 bool rcBuildPolyMeshDetail(rcContext* ctx, const rcPolyMesh& mesh, const rcCompactHeightfield& chf,
 						   const float sampleDist, const float sampleMaxError,
-						   rcPolyMeshDetail& dmesh)
+						   rcPolyMeshDetail& dmesh, const float* borderSampleDist)
 {
 	rcAssert(ctx);
 	
@@ -1207,6 +1207,15 @@ bool rcBuildPolyMeshDetail(rcContext* ctx, const rcPolyMesh& mesh, const rcCompa
 		ctx->log(RC_LOG_ERROR, "rcBuildPolyMeshDetail: Out of memory 'poly' (%d).", nvp*3);
 		return false;
 	}
+	rcScopedDelete<float> edgeSampleDist((float*)rcAlloc(sizeof(float)*nvp, RC_ALLOC_TEMP));
+	if (!edgeSampleDist)
+	{
+		ctx->log(RC_LOG_ERROR, "rcBuildPolyMeshDetail: Out of memory 'edgeSampleDist' (%d).", nvp);
+		return false;
+	}
+	// The mesh without its border: its outer edges lie at 0 and at these cells.
+	const int meshWidth = chf.width - borderSize*2;
+	const int meshHeight = chf.height - borderSize*2;
 	
 	// Find max size for a polygon area.
 	for (int i = 0; i < mesh.npolys; ++i)
@@ -1290,6 +1299,24 @@ bool rcBuildPolyMeshDetail(rcContext* ctx, const rcPolyMesh& mesh, const rcCompa
 			npoly++;
 		}
 		
+		// Edges on the border of the mesh: never finer than the mesh on the other side samples them.
+		for (int j = 0; j < npoly; ++j)
+		{
+			edgeSampleDist[j] = sampleDist;
+			if (!borderSampleDist)
+				continue;
+			const unsigned short* va = &mesh.verts[p[j]*3];
+			const unsigned short* vb = &mesh.verts[p[next(j, npoly)]*3];
+			if (va[0] == vb[0] && va[0] == 0)
+				edgeSampleDist[j] = rcMax(sampleDist, borderSampleDist[0]);
+			else if (va[0] == vb[0] && (int)va[0] == meshWidth)
+				edgeSampleDist[j] = rcMax(sampleDist, borderSampleDist[1]);
+			else if (va[2] == vb[2] && va[2] == 0)
+				edgeSampleDist[j] = rcMax(sampleDist, borderSampleDist[2]);
+			else if (va[2] == vb[2] && (int)va[2] == meshHeight)
+				edgeSampleDist[j] = rcMax(sampleDist, borderSampleDist[3]);
+		}
+		
 		// Get the height data from the area of the polygon.
 		hp.xmin = bounds[i*4+0];
 		hp.ymin = bounds[i*4+2];
@@ -1300,7 +1327,7 @@ bool rcBuildPolyMeshDetail(rcContext* ctx, const rcPolyMesh& mesh, const rcCompa
 		// Build detail mesh.
 		int nverts = 0;
 		if (!buildPolyDetail(ctx, poly, npoly,
-							 sampleDist, sampleMaxError,
+							 sampleDist, edgeSampleDist, sampleMaxError,
 							 heightSearchRadius, chf, hp,
 							 verts, nverts, tris,
 							 edges, samples))

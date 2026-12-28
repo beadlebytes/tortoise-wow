@@ -402,6 +402,19 @@ namespace MMAP
         tileCfg.height = config.tileSize + config.borderSize * 2;
 
         int finerBlocks = 0;
+        // The smallest distance of the listed places that reach into a block, without its border. Blocks of the next
+        // tile (-1 and TILES_PER_MAP) count too. The builder's axes are (y, z, x) of the game.
+        auto const blockDetailDistance = [&](int x, int y)
+        {
+            float distance = config.detailSampleDist;
+            float const blockYards = config.tileSize * config.cs;
+            float const minY = config.bmin[0] + x * blockYards;
+            float const minX = config.bmin[2] + y * blockYards;
+            for (DetailArea const& area : gDetailAreas)
+                if (area.map == mapID && area.minX < minX + blockYards && area.maxX > minX && area.minY < minY + blockYards && area.maxY > minY)
+                    distance = rcMin(distance, area.distance);
+            return distance;
+        };
 
         // build all tiles
         for (int y = 0; y < TILES_PER_MAP; ++y)
@@ -423,15 +436,9 @@ namespace MMAP
                 tbmax[0] = tileCfg.bmax[0];
                 tbmax[1] = tileCfg.bmax[2];
 
-                // The smallest distance of the listed places that reach into this block, without its border.
-                // The builder's axes are (y, z, x) of the game.
-                tileCfg.detailSampleDist = config.detailSampleDist;
-                float const blockYards = config.tileSize * config.cs;
-                float const minY = config.bmin[0] + x * blockYards;
-                float const minX = config.bmin[2] + y * blockYards;
-                for (DetailArea const& area : gDetailAreas)
-                    if (area.map == mapID && area.minX < minX + blockYards && area.maxX > minX && area.minY < minY + blockYards && area.maxY > minY)
-                        tileCfg.detailSampleDist = rcMin(tileCfg.detailSampleDist, area.distance);
+                tileCfg.detailSampleDist = blockDetailDistance(x, y);
+                // An edge between two blocks uses the larger distance of both, or their heights would not meet there.
+                float const borderSampleDist[4] = { blockDetailDistance(x - 1, y), blockDetailDistance(x + 1, y), blockDetailDistance(x, y - 1), blockDetailDistance(x, y + 1) };
                 if (tileCfg.detailSampleDist < config.detailSampleDist)
                     ++finerBlocks;
 
@@ -594,7 +601,7 @@ namespace MMAP
                 }
 
                 tile.dmesh = rcAllocPolyMeshDetail();
-                if (!tile.dmesh || !rcBuildPolyMeshDetail(m_rcContext, *tile.pmesh, *tile.chf, tileCfg.detailSampleDist, tileCfg.detailSampleMaxError, *tile.dmesh))
+                if (!tile.dmesh || !rcBuildPolyMeshDetail(m_rcContext, *tile.pmesh, *tile.chf, tileCfg.detailSampleDist, tileCfg.detailSampleMaxError, *tile.dmesh, borderSampleDist))
                 {
                     printf("%s Failed building polymesh detail!                   \n", tileString);
                     continue;
