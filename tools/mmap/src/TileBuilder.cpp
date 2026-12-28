@@ -13,6 +13,11 @@ float gDetailDistance = 2.0f;
 // Places with their own distance between height points (--detailAreas): a box in game coordinates. Filled before the
 // build threads start, only read after that.
 std::vector<MMAP::DetailArea> gDetailAreas;
+bool gDetailAreasGiven = false;
+
+// Compare the height samples along an edge with the corner heights of the finished map (--detailCorners). With
+// --detailAreas only in the blocks that a listed place reaches into.
+bool gDetailCorners = false;
 
 static const int NAVMESHSET_MAGIC = 'M' << 24 | 'S' << 16 | 'E' << 8 | 'T'; //'MSET';
 static const int NAVMESHSET_VERSION = 1;
@@ -416,6 +421,19 @@ namespace MMAP
             return distance;
         };
 
+        auto const blockKeepsCorners = [&](int x, int y)
+        {
+            if (!gDetailCorners || !gDetailAreasGiven)
+                return gDetailCorners;
+            float const blockYards = config.tileSize * config.cs;
+            float const minY = config.bmin[0] + x * blockYards;
+            float const minX = config.bmin[2] + y * blockYards;
+            for (DetailArea const& area : gDetailAreas)
+                if (area.map == mapID && area.minX < minX + blockYards && area.maxX > minX && area.minY < minY + blockYards && area.maxY > minY)
+                    return true;
+            return false;
+        };
+
         // build all tiles
         for (int y = 0; y < TILES_PER_MAP; ++y)
         {
@@ -439,6 +457,7 @@ namespace MMAP
                 tileCfg.detailSampleDist = blockDetailDistance(x, y);
                 // An edge between two blocks uses the larger distance of both, or their heights would not meet there.
                 float const borderSampleDist[4] = { blockDetailDistance(x - 1, y), blockDetailDistance(x + 1, y), blockDetailDistance(x, y - 1), blockDetailDistance(x, y + 1) };
+                bool const borderKeepCorners[4] = { blockKeepsCorners(x - 1, y), blockKeepsCorners(x + 1, y), blockKeepsCorners(x, y - 1), blockKeepsCorners(x, y + 1) };
                 if (tileCfg.detailSampleDist < config.detailSampleDist)
                     ++finerBlocks;
 
@@ -601,7 +620,7 @@ namespace MMAP
                 }
 
                 tile.dmesh = rcAllocPolyMeshDetail();
-                if (!tile.dmesh || !rcBuildPolyMeshDetail(m_rcContext, *tile.pmesh, *tile.chf, tileCfg.detailSampleDist, tileCfg.detailSampleMaxError, *tile.dmesh, borderSampleDist))
+                if (!tile.dmesh || !rcBuildPolyMeshDetail(m_rcContext, *tile.pmesh, *tile.chf, tileCfg.detailSampleDist, tileCfg.detailSampleMaxError, *tile.dmesh, borderSampleDist, blockKeepsCorners(x, y), borderKeepCorners))
                 {
                     printf("%s Failed building polymesh detail!                   \n", tileString);
                     continue;

@@ -1181,10 +1181,15 @@ bool rcMergePolyMeshes(rcContext* ctx, rcPolyMesh** meshes, const int nmeshes, r
 ///  @param[in]		borderSampleDist	The sample distances of the meshes beside this one, in order -x, +x, -z, +z. An edge on
 ///  								that border uses the larger distance of the two, so both sides get the same samples. 
 ///  								Null: every edge uses @p sampleDist.
+///  @param[in]		keepCorners		Compare the samples along an edge with the heights that its two corners have in the mesh,
+///  								not with those of the cells there.
+///  @param[in]		borderKeepCorners	@p keepCorners of the meshes beside this one, in the order of @p borderSampleDist. An edge
+///  								on that border does it only if both do. Null: every edge follows @p keepCorners.
 ///  @returns True if the operation completed successfully.
 bool rcBuildPolyMeshDetail(rcContext* ctx, const rcPolyMesh& mesh, const rcCompactHeightfield& chf,
 						   const float sampleDist, const float sampleMaxError,
-						   rcPolyMeshDetail& dmesh, const float* borderSampleDist = 0);
+						   rcPolyMeshDetail& dmesh, const float* borderSampleDist = 0,
+						   const bool keepCorners = false, const bool* borderKeepCorners = 0);
 
 /// Copies the poly mesh data from src to dst.
 ///  @ingroup recast

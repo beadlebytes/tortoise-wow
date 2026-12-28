@@ -31,6 +31,8 @@ extern bool gForceOutput;
 extern float gFloorUnderEdge;
 extern float gDetailDistance;
 extern std::vector<MMAP::DetailArea> gDetailAreas;
+extern bool gDetailAreasGiven;
+extern bool gDetailCorners;
 extern bool gDoNotFilterDeepWater;
 extern std::string gMapSettingsFilename;
 extern std::set<std::string> gKeepGroundUnder;
@@ -103,6 +105,7 @@ bool loadDetailAreas(char const* path)
         area.maxY = rcMax(y1, y2);
         gDetailAreas.push_back(area);
     }
+    gDetailAreasGiven = true;
     printf("%u places with their own height distance\n", uint32(gDetailAreas.size()));
     return true;
 }
@@ -169,6 +172,7 @@ void printUsage()
     printf("--keepGroundUnder [file.*] : List of building models (.wmo), one per line, that keep the ground under them: tents, bridges, platforms. A ~Set1, ~Set2 ending doesn't count. Without it, ground under any building is removed.\n");
     printf("--detailDistance [#] : Yards between the points where the floor height is measured, 0.25 to 2 (default 2). Floor narrower than twice this gets no height points inside. Changes heights only, not where bots can walk.\n");
     printf("--detailAreas [file.*] : Places with their own --detailDistance, one per line: map x1 y1 x2 y2 distance (a box in game coordinates). It counts for every 21 yard block that the box reaches into, if it is smaller than --detailDistance.\n");
+    printf("--detailCorners : Check the heights along an edge of a piece of floor against its corners as they are in the finished map, and add height points where they differ. With --detailAreas only in the blocks of the listed places.\n");
     printf("--offMeshInput [file.*] : Path to file containing off mesh connections data.\n\n");
     printf("Example:\nmovemapgen (generate all mmap with default arg\n"
            "movemapgen 0 (generate map 0)\n"
@@ -352,6 +356,8 @@ bool handleArgs(int argc, char** argv,
             }
             gDetailDistance = yards;
         }
+        else if (strcmp(argv[i], "--detailCorners") == 0)
+            gDetailCorners = true;
         else if (strcmp(argv[i], "--detailAreas") == 0)
         {
             param = argv[++i];

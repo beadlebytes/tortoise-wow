@@ -636,7 +636,7 @@ inline float getJitterY(const int i)
 }
 
 static bool buildPolyDetail(rcContext* ctx, const float* in, const int nin,
-							const float sampleDist, const float* edgeSampleDist, const float sampleMaxError,
+							const float sampleDist, const float* edgeSampleDist, const bool* edgeKeepCorners, const float sampleMaxError,
 							const int heightSearchRadius, const rcCompactHeightfield& chf,
 							const rcHeightPatch& hp, float* verts, int& nverts,
 							rcIntArray& tris, rcIntArray& edges, rcIntArray& samples)
@@ -707,6 +707,10 @@ static bool buildPolyDetail(rcContext* ctx, const float* in, const int nin,
 				pos[0] = vj[0] + dx*u;
 				pos[1] = vj[1] + dy*u;
 				pos[2] = vj[2] + dz*u;
+				// The end points of the edge are corners of the polygon, and the finished mesh has the corner's height there.
+				// With the height of the cell instead, a corner above the floor goes unnoticed along the whole edge.
+				if (edgeKeepCorners[j] && (k == 0 || k == nn))
+					continue;
 				pos[1] = getHeight(pos[0],pos[1],pos[2], cs, ics, chf.ch, heightSearchRadius, hp)*chf.ch;
 			}
 			// Simplify samples.
@@ -1170,7 +1174,8 @@ static unsigned char getTriFlags(const float* va, const float* vb, const float* 
 /// @see rcAllocPolyMeshDetail, rcPolyMesh, rcCompactHeightfield, rcPolyMeshDetail, rcConfig
 bool rcBuildPolyMeshDetail(rcContext* ctx, const rcPolyMesh& mesh, const rcCompactHeightfield& chf,
 						   const float sampleDist, const float sampleMaxError,
-						   rcPolyMeshDetail& dmesh, const float* borderSampleDist)
+						   rcPolyMeshDetail& dmesh, const float* borderSampleDist,
+						   const bool keepCorners, const bool* borderKeepCorners)
 {
 	rcAssert(ctx);
 	
@@ -1211,6 +1216,12 @@ bool rcBuildPolyMeshDetail(rcContext* ctx, const rcPolyMesh& mesh, const rcCompa
 	if (!edgeSampleDist)
 	{
 		ctx->log(RC_LOG_ERROR, "rcBuildPolyMeshDetail: Out of memory 'edgeSampleDist' (%d).", nvp);
+		return false;
+	}
+	rcScopedDelete<bool> edgeKeepCorners((bool*)rcAlloc(sizeof(bool)*nvp, RC_ALLOC_TEMP));
+	if (!edgeKeepCorners)
+	{
+		ctx->log(RC_LOG_ERROR, "rcBuildPolyMeshDetail: Out of memory 'edgeKeepCorners' (%d).", nvp);
 		return false;
 	}
 	// The mesh without its border: its outer edges lie at 0 and at these cells.
@@ -1303,18 +1314,24 @@ bool rcBuildPolyMeshDetail(rcContext* ctx, const rcPolyMesh& mesh, const rcCompa
 		for (int j = 0; j < npoly; ++j)
 		{
 			edgeSampleDist[j] = sampleDist;
-			if (!borderSampleDist)
-				continue;
+			edgeKeepCorners[j] = keepCorners;
 			const unsigned short* va = &mesh.verts[p[j]*3];
 			const unsigned short* vb = &mesh.verts[p[next(j, npoly)]*3];
+			int side = -1;
 			if (va[0] == vb[0] && va[0] == 0)
-				edgeSampleDist[j] = rcMax(sampleDist, borderSampleDist[0]);
+				side = 0;
 			else if (va[0] == vb[0] && (int)va[0] == meshWidth)
-				edgeSampleDist[j] = rcMax(sampleDist, borderSampleDist[1]);
+				side = 1;
 			else if (va[2] == vb[2] && va[2] == 0)
-				edgeSampleDist[j] = rcMax(sampleDist, borderSampleDist[2]);
+				side = 2;
 			else if (va[2] == vb[2] && (int)va[2] == meshHeight)
-				edgeSampleDist[j] = rcMax(sampleDist, borderSampleDist[3]);
+				side = 3;
+			if (side < 0)
+				continue;
+			if (borderSampleDist)
+				edgeSampleDist[j] = rcMax(sampleDist, borderSampleDist[side]);
+			if (borderKeepCorners)
+				edgeKeepCorners[j] = keepCorners && borderKeepCorners[side];
 		}
 		
 		// Get the height data from the area of the polygon.
@@ -1327,7 +1344,7 @@ bool rcBuildPolyMeshDetail(rcContext* ctx, const rcPolyMesh& mesh, const rcCompa
 		// Build detail mesh.
 		int nverts = 0;
 		if (!buildPolyDetail(ctx, poly, npoly,
-							 sampleDist, edgeSampleDist, sampleMaxError,
+							 sampleDist, edgeSampleDist, edgeKeepCorners, sampleMaxError,
 							 heightSearchRadius, chf, hp,
 							 verts, nverts, tris,
 							 edges, samples))
