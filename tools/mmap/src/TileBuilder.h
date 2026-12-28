@@ -22,6 +22,14 @@
 namespace MMAP
 {
 
+    // A box in game coordinates with its own distance between height points, in yards.
+    struct DetailArea
+    {
+        uint32 map;
+        float minX, minY, maxX, maxY;
+        float distance;
+    };
+
     struct TileInfo
     {
         TileInfo() : m_mapId(uint32(-1)), m_tileX(), m_tileY(), m_navMeshParams(), m_curTile(0), m_tileCount(0) {}

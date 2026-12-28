@@ -21,6 +21,7 @@
 
 #include <fstream>
 #include <set>
+#include <sstream>
 
 #ifdef WIN32
 #include <direct.h>
@@ -29,6 +30,7 @@
 extern bool gForceOutput;
 extern float gFloorUnderEdge;
 extern float gDetailDistance;
+extern std::vector<MMAP::DetailArea> gDetailAreas;
 extern bool gDoNotFilterDeepWater;
 extern std::string gMapSettingsFilename;
 extern std::set<std::string> gKeepGroundUnder;
@@ -62,6 +64,46 @@ bool loadKeepGroundUnder(char const* path)
         return false;
     }
     printf("Ground stays under %u building models\n", uint32(gKeepGroundUnder.size()));
+    return true;
+}
+
+bool validDetailDistance(float yards)
+{
+    return yards >= 0.25f && yards <= 2.0f;
+}
+
+// one place per line: map x1 y1 x2 y2 distance, then anything; empty lines and lines starting with # are left out
+bool loadDetailAreas(char const* path)
+{
+    std::ifstream file(path);
+    if (!file)
+    {
+        printf("--detailAreas: can't open '%s'\n", path);
+        return false;
+    }
+    std::string line;
+    while (std::getline(file, line))
+    {
+        if (line.compare(0, 3, "\xEF\xBB\xBF") == 0) // written with a byte order mark
+            line.erase(0, 3);
+        size_t const first = line.find_first_not_of(" \t\r");
+        if (first == std::string::npos || line[first] == '#')
+            continue;
+        std::istringstream fields(line);
+        DetailArea area;
+        float x1, y1, x2, y2;
+        if (!(fields >> area.map >> x1 >> y1 >> x2 >> y2 >> area.distance) || x1 == x2 || y1 == y2 || !validDetailDistance(area.distance))
+        {
+            printf("--detailAreas: '%s' is not 'map x1 y1 x2 y2 distance' with a distance from 0.25 to 2\n", line.c_str());
+            return false;
+        }
+        area.minX = rcMin(x1, x2);
+        area.maxX = rcMax(x1, x2);
+        area.minY = rcMin(y1, y2);
+        area.maxY = rcMax(y1, y2);
+        gDetailAreas.push_back(area);
+    }
+    printf("%u places with their own height distance\n", uint32(gDetailAreas.size()));
     return true;
 }
 
@@ -126,6 +168,7 @@ void printUsage()
     printf("--floorUnderEdge [#] : Keep floor walkable under an edge at most this many yards above it, 0 to 1 (default 0 = off). Rounded down to height steps: 0.25 yards on maps 0 and 1, 0.1 elsewhere; under one step it is off.\n");
     printf("--keepGroundUnder [file.*] : List of building models (.wmo), one per line, that keep the ground under them: tents, bridges, platforms. A ~Set1, ~Set2 ending doesn't count. Without it, ground under any building is removed.\n");
     printf("--detailDistance [#] : Yards between the points where the floor height is measured, 0.25 to 2 (default 2). Floor narrower than twice this gets no height points inside. Changes heights only, not where bots can walk.\n");
+    printf("--detailAreas [file.*] : Places with their own --detailDistance, one per line: map x1 y1 x2 y2 distance (a box in game coordinates). It counts for every 21 yard block that the box reaches into, if it is smaller than --detailDistance.\n");
     printf("--offMeshInput [file.*] : Path to file containing off mesh connections data.\n\n");
     printf("Example:\nmovemapgen (generate all mmap with default arg\n"
            "movemapgen 0 (generate map 0)\n"
@@ -302,12 +345,18 @@ bool handleArgs(int argc, char** argv,
 
             char* end = nullptr;
             float yards = strtof(param, &end);
-            if (end == param || *end || !(yards >= 0.25f && yards <= 2.0f))
+            if (end == param || *end || !validDetailDistance(yards))
             {
                 printf("invalid option for '--detailDistance'\n");
                 return false;
             }
             gDetailDistance = yards;
+        }
+        else if (strcmp(argv[i], "--detailAreas") == 0)
+        {
+            param = argv[++i];
+            if (!param || !loadDetailAreas(param))
+                return false;
         }
         else if (strcmp(argv[i], "--keepGroundUnder") == 0)
         {

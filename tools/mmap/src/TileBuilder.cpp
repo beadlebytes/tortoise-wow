@@ -10,6 +10,10 @@ float gFloorUnderEdge = 0.0f;
 // twice this get no height points inside.
 float gDetailDistance = 2.0f;
 
+// Places with their own distance between height points (--detailAreas): a box in game coordinates. Filled before the
+// build threads start, only read after that.
+std::vector<MMAP::DetailArea> gDetailAreas;
+
 static const int NAVMESHSET_MAGIC = 'M' << 24 | 'S' << 16 | 'E' << 8 | 'T'; //'MSET';
 static const int NAVMESHSET_VERSION = 1;
 
@@ -397,6 +401,8 @@ namespace MMAP
         tileCfg.width = config.tileSize + config.borderSize * 2;
         tileCfg.height = config.tileSize + config.borderSize * 2;
 
+        int finerBlocks = 0;
+
         // build all tiles
         for (int y = 0; y < TILES_PER_MAP; ++y)
         {
@@ -416,6 +422,18 @@ namespace MMAP
                 tbmin[1] = tileCfg.bmin[2];
                 tbmax[0] = tileCfg.bmax[0];
                 tbmax[1] = tileCfg.bmax[2];
+
+                // The smallest distance of the listed places that reach into this block, without its border.
+                // The builder's axes are (y, z, x) of the game.
+                tileCfg.detailSampleDist = config.detailSampleDist;
+                float const blockYards = config.tileSize * config.cs;
+                float const minY = config.bmin[0] + x * blockYards;
+                float const minX = config.bmin[2] + y * blockYards;
+                for (DetailArea const& area : gDetailAreas)
+                    if (area.map == mapID && area.minX < minX + blockYards && area.maxX > minX && area.minY < minY + blockYards && area.maxY > minY)
+                        tileCfg.detailSampleDist = rcMin(tileCfg.detailSampleDist, area.distance);
+                if (tileCfg.detailSampleDist < config.detailSampleDist)
+                    ++finerBlocks;
 
                 // NOSTALRIUS - MMAPS TILE GENERATION
                 /// 1. Alloc heightfield for walkable areas
@@ -593,6 +611,8 @@ namespace MMAP
                 tile.cset = nullptr;
             }
         }
+        if (finerBlocks)
+            printf("%s %d of %d blocks with their own height distance\n", tileString, finerBlocks, TILES_PER_MAP * TILES_PER_MAP);
 
         // merge per tile poly and detail meshes
         rcPolyMesh** pmmerge = new rcPolyMesh * [TILES_PER_MAP * TILES_PER_MAP];
