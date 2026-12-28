@@ -76,10 +76,6 @@ namespace MMAP
     {
         uint32 oldPolys = 0;
         uint32 newPolys = 0;
-        uint32 oldJoins = 0;        // links between this square and others, both ways
-        uint32 newJoins = 0;
-        uint32 oldNeighbours = 0;   // squares it is linked with
-        uint32 newNeighbours = 0;
         uint32 swapUs = 0;          // taking the old one out and putting the new one in
         bool oldPutBack = false;    // on failure: the old square is in the navmesh as before
         char const* error = nullptr;
@@ -98,6 +94,8 @@ namespace MMAP
             bool unloadMap(uint32 mapId, int32 x, int32 y);
             bool unloadMap(uint32 mapId);
             bool isTileLoaded(uint32 mapId, int32 x, int32 y);
+            // Links between the loaded square x, y and others, both ways, and with how many squares. 0, 0 if not loaded.
+            void countJoins(uint32 mapId, int32 x, int32 y, uint32& joins, uint32& neighbours);
             // Puts data (checked, from dtAlloc) in the place of the loaded square x, y (as in loadMap). Every polygon
             // reference into the old square is invalid afterwards. True: the navmesh owns data. False: the caller
             // still does. Only while no other thread reads the navmesh (NavMeshGate.h).

@@ -75,7 +75,7 @@ namespace MMAP
             bool Queue(std::vector<NavMeshSquare> const& squares, std::vector<std::string>& message);
             // World thread, between two world updates only (World::Update).
             void Update();
-            // World thread. Drops what waits; the squares not yet swapped stay as they are.
+            // World thread. Drops what waits; the squares not yet swapped stay as they are, those swapped stay new.
             void Cancel(char const* why);
 
             // Any thread. How many squares were swapped since the start.
@@ -89,11 +89,20 @@ namespace MMAP
             {
                 void operator()(unsigned char* data) const;
             };
+            struct Joins
+            {
+                NavMeshSquare square;
+                uint32 links = 0;       // before the list
+                uint32 neighbours = 0;
+            };
             struct Pending
             {
                 NavMeshSquare square;
+                Joins before;
                 std::unique_ptr<unsigned char, TileDataFree> data;
                 int32 size = 0;
+                uint32 fileBytes = 0;
+                uint32 fileCrc = 0;     // CRC-32 of the whole file: Detour writes into data later
                 std::chrono::steady_clock::time_point since;
                 uint32 ticks = 0;       // ticks it found readers in
             };
@@ -101,8 +110,11 @@ namespace MMAP
             NavMeshSwap() = default;
             static bool ReadSquare(NavMeshSquare const& square, Pending& pending, std::string& why);
             void SwapFirst();
+            void ListDone();
 
             std::vector<Pending> m_pending;     // world thread
+            std::vector<Joins> m_swapped;       // world thread; the squares of this list that are in
+            uint32 m_forcedBefore = 0;          // world thread; NavMeshGate::ForcedOpen when the first of m_pending began to wait
             std::vector<DoneSwap> m_done;
             std::atomic<uint32> m_count{ 0 };
     };

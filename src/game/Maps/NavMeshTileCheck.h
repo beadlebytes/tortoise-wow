@@ -160,6 +160,14 @@ namespace MMAP
                     return Fail(why, "a height mesh's vertices", detail.vertBase, h.detailVertCount);
                 if (uint64_t(detail.triBase) + detail.triCount > uint64_t(h.detailTriCount))
                     return Fail(why, "a height mesh's triangles", detail.triBase, h.detailTriCount);
+                // Detour looks for the nearest edge among these triangles, for a point beside the polygon only among
+                // those with a border edge, and reads through a null pointer when there is none.
+                bool border = false;
+                for (unsigned int t = detail.triBase; t < detail.triBase + detail.triCount; ++t)
+                    for (int k = 0; k < 3; ++k)
+                        border = border || (dtGetDetailTriEdgeFlags(detailTris[size_t(t) * 4 + 3], k) & DT_DETAIL_EDGE_BOUNDARY) != 0;
+                if (!border)
+                    return Fail(why, "a polygon without a height triangle at its border", i, h.detailMeshCount);
                 int const corners = polys[i].vertCount + detail.vertCount;
                 for (unsigned int t = detail.triBase; t < detail.triBase + detail.triCount; ++t)
                     for (int k = 0; k < 3; ++k)

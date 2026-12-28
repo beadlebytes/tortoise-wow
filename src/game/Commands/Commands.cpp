@@ -13780,6 +13780,12 @@ bool ChatHandler::HandleMmapsReloadCommand(char* args)
         }
         squares.push_back(square);
     }
+    // ExtractArg stops at an argument it cannot read (an open quote) as at the end of the line.
+    if (args && *args && !squares.empty())
+    {
+        PSendSysMessage("'%s' cannot be read. Nothing was changed.", args);
+        squares.clear();
+    }
     if (squares.empty())
     {
         PSendSysMessage("Syntax: mmaps reload <square> [<square> ...], at most %u.", static_cast<uint32>(MMAP::NavMeshSwap::kMaxSquares));

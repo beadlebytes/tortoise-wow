@@ -369,6 +369,23 @@ void CountJoins(dtNavMesh const* mesh, dtTileRef ref, uint32& joins, uint32& nei
 }
 }
 
+void MMapManager::countJoins(uint32 mapId, int32 x, int32 y, uint32& joins, uint32& neighbours)
+{
+    joins = 0;
+    neighbours = 0;
+    std::shared_lock<std::shared_mutex> rlock(loadedMMaps_lock);
+    MMapDataSet::const_iterator const itr = loadedMMaps.find(mapId);
+    if (itr == loadedMMaps.end())
+        return;
+    MMapData* const mmap = itr->second;
+    rlock.unlock();
+
+    std::lock_guard<std::mutex> guard(mmap->tilesLoading_lock);
+    MMapTileSet::const_iterator const loaded = mmap->mmapLoadedTiles.find(packTileID(x, y));
+    if (loaded != mmap->mmapLoadedTiles.end())
+        CountJoins(mmap->navMesh, loaded->second, joins, neighbours);
+}
+
 bool MMapManager::replaceTile(uint32 mapId, int32 x, int32 y, unsigned char* data, int32 size, MMapTileReplace& result)
 {
     result = MMapTileReplace();
@@ -378,6 +395,7 @@ bool MMapManager::replaceTile(uint32 mapId, int32 x, int32 y, unsigned char* dat
     if (itr == loadedMMaps.end())
     {
         result.error = "the map has no navmesh loaded";
+        result.oldPutBack = true; // nothing was taken out
         return false;
     }
     MMapData* const mmap = itr->second;
@@ -392,7 +410,7 @@ bool MMapManager::replaceTile(uint32 mapId, int32 x, int32 y, unsigned char* dat
     if (!oldTile || !oldTile->header)
     {
         result.error = "the square is not loaded, there is nothing to replace";
-        result.oldPutBack = true; // nothing was taken out
+        result.oldPutBack = true;
         return false;
     }
     dtTileRef const oldRef = loaded->second;
@@ -406,7 +424,6 @@ bool MMapManager::replaceTile(uint32 mapId, int32 x, int32 y, unsigned char* dat
 
     result.oldPolys = static_cast<uint32>(oldTile->header->polyCount);
     result.newPolys = static_cast<uint32>(newHeader->polyCount);
-    CountJoins(mesh, oldRef, result.oldJoins, result.oldNeighbours);
 
     std::chrono::steady_clock::time_point const start = std::chrono::steady_clock::now();
     auto const took = [&start]()
@@ -456,7 +473,6 @@ bool MMapManager::replaceTile(uint32 mapId, int32 x, int32 y, unsigned char* dat
     result.swapUs = took();
     if (oldFlags & DT_TILE_FREE_DATA)
         dtFree(oldData);
-    CountJoins(mesh, newRef, result.newJoins, result.newNeighbours);
     return true;
 }
 

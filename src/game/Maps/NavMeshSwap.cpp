@@ -27,6 +27,11 @@
 
 #include <cstdio>
 #include <cstring>
+#ifdef WIN32
+#include "..\zlib\zlib.h"
+#else
+#include "zlib.h"
+#endif
 
 namespace MMAP
 {
@@ -185,6 +190,11 @@ bool NavMeshSwap::ReadSquare(NavMeshSquare const& square, Pending& pending, std:
     if (!TileCheck::Check(pending.data.get(), dataBytes, tileX, tileY, *mesh->getParams(), why))
         return false;
 
+    pending.fileBytes = static_cast<uint32>(fileBytes);
+    pending.fileCrc = static_cast<uint32>(crc32(crc32(0L, reinterpret_cast<Bytef const*>(&header), static_cast<uInt>(sizeof(header))),
+        reinterpret_cast<Bytef const*>(pending.data.get()), static_cast<uInt>(dataBytes)));
+    pending.before.square = square;
+    manager->countJoins(square.mapId, square.second, square.first, pending.before.links, pending.before.neighbours);
     pending.square = square;
     pending.size = static_cast<int32>(dataBytes);
     return true;
@@ -238,8 +248,12 @@ bool NavMeshSwap::Queue(std::vector<NavMeshSquare> const& squares, std::vector<s
     for (Pending& pending : read)
         pending.since = now;
     m_pending = std::move(read);
+    m_swapped.clear();
+    m_forcedBefore = NavMeshGate::Instance().ForcedOpen();
     sLog.outString("MMAPSWAP queued=%u check=%.1fms", static_cast<uint32>(m_pending.size()), checkMs);
     message.push_back(std::to_string(m_pending.size()) + " square(s) checked, swapped one per tick from now on. The result of each is an MMAPSWAP line in the log.");
+    if (m_pending.size() > 1)
+        message.push_back("If one fails or gives up, those before it stay new and the rest stay old. To go back, put the old files in place and reload those squares.");
     return true;
 }
 
@@ -259,9 +273,11 @@ void NavMeshSwap::Update()
     ++first.ticks;
     if (MsSince(first.since) < kGiveUpAfterMs)
         return;
+    Pending const gaveUp = std::move(first);
+    m_pending.erase(m_pending.begin());
     sLog.outError("MMAPSWAP square=%s result=gave-up why='%u readers outside the tick for %u s' ticks=%u forced=%u",
-        first.square.Name().c_str(), gate.Readers(), kGiveUpAfterMs / 1000, first.ticks, gate.ForcedOpen());
-    Cancel("the navmesh was never free");
+        gaveUp.square.Name().c_str(), gate.Readers(), kGiveUpAfterMs / 1000, gaveUp.ticks, gate.ForcedOpen() - m_forcedBefore);
+    Cancel("the square before gave up");
 }
 
 void NavMeshSwap::SwapFirst()
@@ -270,61 +286,91 @@ void NavMeshSwap::SwapFirst()
     NavMeshGate& gate = NavMeshGate::Instance();
     uint32 const straysBefore = gate.Strays();
 
-    Pending pending = std::move(m_pending.front());
-    m_pending.erase(m_pending.begin());
-    uint32 const waitedMs = MsSince(pending.since);
-    NavMeshSquare const square = pending.square;
-
-    MMapTileReplace result;
-    bool const swapped = MMapFactory::createOrGetMMapManager()->replaceTile(square.mapId, square.second, square.first,
-        pending.data.get(), pending.size, result);
-    if (swapped)
+    // Opens the gate on every way out.
+    struct EndOfSwap
     {
-        pending.data.release(); // the navmesh owns it now
+        NavMeshGate& gate;
+        ~EndOfSwap() { gate.EndSwap(); }
+    };
 
-        DoneSwap done;
-        done.number = m_count.load(std::memory_order_relaxed) + 1;
-        done.mapId = square.mapId;
-        done.maxX = (CENTER_GRID_ID - square.first) * SIZE_OF_GRIDS;
-        done.minX = done.maxX - SIZE_OF_GRIDS;
-        done.maxY = (CENTER_GRID_ID - square.second) * SIZE_OF_GRIDS;
-        done.minY = done.maxY - SIZE_OF_GRIDS;
-        if (m_done.size() >= kMaxDone)
-            m_done.erase(m_done.begin());
-        m_done.push_back(done);
-        m_count.store(done.number, std::memory_order_release);
+    Pending pending;
+    MMapTileReplace result;
+    bool swapped = false;
+    {
+        EndOfSwap const endOfSwap{ gate };
+        pending = std::move(m_pending.front());
+        m_pending.erase(m_pending.begin());
+
+        NavMeshSquare const& square = pending.square;
+        swapped = MMapFactory::createOrGetMMapManager()->replaceTile(square.mapId, square.second, square.first,
+            pending.data.get(), pending.size, result);
+        if (swapped)
+        {
+            pending.data.release(); // the navmesh owns it now
+
+            DoneSwap done;
+            done.number = m_count.load(std::memory_order_relaxed) + 1;
+            done.mapId = square.mapId;
+            done.maxX = (CENTER_GRID_ID - square.first) * SIZE_OF_GRIDS;
+            done.minX = done.maxX - SIZE_OF_GRIDS;
+            done.maxY = (CENTER_GRID_ID - square.second) * SIZE_OF_GRIDS;
+            done.minY = done.maxY - SIZE_OF_GRIDS;
+            if (m_done.size() >= kMaxDone)
+                m_done.erase(m_done.begin());
+            m_done.push_back(done);
+            m_count.store(done.number, std::memory_order_release);
+        }
     }
-    gate.EndSwap();
     float const pauseMs = MsWithParts(start);
+    uint32 const waitedMs = static_cast<uint32>(std::chrono::duration_cast<std::chrono::milliseconds>(start - pending.since).count());
+    uint32 const forced = gate.ForcedOpen() - m_forcedBefore;
 
     // The next square waits from now on, not from when the list was given.
     if (!m_pending.empty())
         m_pending.front().since = std::chrono::steady_clock::now();
+    m_forcedBefore = gate.ForcedOpen();
 
+    std::string const name = pending.square.Name();
     char line[512];
-    snprintf(line, sizeof(line), "MMAPSWAP map=%u square=%s file=%s.mmtile polys=%u->%u joins=%u->%u neighbours=%u->%u swap=%.1fms pause=%.1fms "
+    snprintf(line, sizeof(line), "MMAPSWAP map=%u square=%s file=%s.mmtile bytes=%u crc=%08x polys=%u->%u swap=%.1fms pause=%.1fms "
         "waited=%ums ticks=%u strays=%u forced=%u left=%u result=%s",
-        square.mapId, square.Name().c_str(), square.Name().c_str(), result.oldPolys, result.newPolys, result.oldJoins, result.newJoins,
-        result.oldNeighbours, result.newNeighbours, result.swapUs / 1000.0f, pauseMs, waitedMs, pending.ticks,
-        gate.Strays() - straysBefore, gate.ForcedOpen(), static_cast<uint32>(m_pending.size()),
-        !swapped ? (result.oldPutBack ? "failed-old-kept" : "FAILED-HOLE") :
-            result.newNeighbours < result.oldNeighbours ? "ok-but-a-neighbour-lost" : "ok");
-    if (swapped)
+        pending.square.mapId, name.c_str(), name.c_str(), pending.fileBytes, pending.fileCrc, result.oldPolys, result.newPolys,
+        result.swapUs / 1000.0f, pauseMs, waitedMs, pending.ticks, gate.Strays() - straysBefore, forced,
+        static_cast<uint32>(m_pending.size()), swapped ? "ok" : result.oldPutBack ? "failed-old-kept" : "FAILED-HOLE");
+    if (!swapped)
     {
-        sLog.outString("%s", line);
+        sLog.outError("%s why='%s'", line, result.error ? result.error : "");
+        Cancel("the square before failed");
         return;
     }
-    sLog.outError("%s why='%s'", line, result.error ? result.error : "");
-    Cancel("the square before failed");
+    sLog.outString("%s", line);
+    m_swapped.push_back(pending.before);
+    if (m_pending.empty())
+        ListDone();
+}
+
+// The joins of a square are compared once its whole list is in: before, a neighbour may still be the old one.
+void NavMeshSwap::ListDone()
+{
+    for (Joins const& before : m_swapped)
+    {
+        uint32 links = 0, neighbours = 0;
+        MMapFactory::createOrGetMMapManager()->countJoins(before.square.mapId, before.square.second, before.square.first, links, neighbours);
+        sLog.outString("MMAPSWAP joins square=%s links=%u->%u neighbours=%u->%u result=%s", before.square.Name().c_str(),
+            before.links, links, before.neighbours, neighbours,
+            neighbours < before.neighbours ? "NEIGHBOUR-LOST" : links < before.links / 2 ? "HALF-LOST" : "ok");
+    }
+    m_swapped.clear();
 }
 
 void NavMeshSwap::Cancel(char const* why)
 {
-    if (m_pending.empty())
-        return;
     for (Pending const& pending : m_pending)
         sLog.outString("MMAPSWAP square=%s result=cancelled why='%s'", pending.square.Name().c_str(), why);
     m_pending.clear();
     NavMeshGate::Instance().Open();
+    for (Joins const& done : m_swapped)
+        sLog.outString("MMAPSWAP square=%s of the same list stays new. To go back, put its old file in place and reload it.", done.square.Name().c_str());
+    ListDone();
 }
 }

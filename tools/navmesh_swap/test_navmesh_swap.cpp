@@ -19,7 +19,7 @@
 
 using namespace MMAP;
 
-static int g_fail = 0, g_checks = 0;
+static std::atomic<int> g_fail{ 0 }, g_checks{ 0 }; // some checks run on the threads of the gate test
 #define CHECK(x) do { ++g_checks; if (!(x)) { ++g_fail; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); } } while (0)
 
 static bool Ready(std::future<void>& job, int ms)
@@ -282,6 +282,13 @@ static void TestCheck()
     CHECK(refused([&](Bytes& b) { reinterpret_cast<dtPoly*>(&b[polysAt])->setType(DT_POLYTYPE_OFFMESH_CONNECTION); }));
     CHECK(refused([&](Bytes& b) { reinterpret_cast<dtPolyDetail*>(&b[detailAt])->triBase = 0xffffffffu; }));
     CHECK(refused([&](Bytes& b) { b[trisAt] = 200; }));
+    CHECK(refused([&](Bytes& b) { reinterpret_cast<dtPolyDetail*>(&b[detailAt])->triCount = 0; }));
+    CHECK(refused([&](Bytes& b)                         // no height triangle of polygon 0 has a border edge
+    {
+        dtPolyDetail const& detail = *reinterpret_cast<dtPolyDetail const*>(&b[detailAt]);
+        for (unsigned int t = detail.triBase; t < detail.triBase + detail.triCount; ++t)
+            b[trisAt + t * 4 + 3] = 0;
+    }));
     CHECK(refused([&](Bytes& b) { reinterpret_cast<dtBVNode*>(&b[treeAt])->i = -1000000; }));
     CHECK(refused([&](Bytes& b) { reinterpret_cast<dtBVNode*>(&b[treeAt])->i = head.polyCount; }));
     CHECK(refused([&](Bytes& b) { reinterpret_cast<dtOffMeshConnection*>(&b[conAt])->poly = 0; }));
@@ -390,6 +397,6 @@ int main()
     TestGate();
     TestCheck();
     TestSwap();
-    std::printf("%d checks, %d failed\n", g_checks, g_fail);
+    std::printf("%d checks, %d failed\n", g_checks.load(), g_fail.load());
     return g_fail ? 1 : 0;
 }
