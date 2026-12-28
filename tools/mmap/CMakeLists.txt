@@ -51,6 +51,7 @@ set(SOURCES
     ./src/VMapExtensions.cpp
     ./src/TileBuilder.cpp
     ./src/IntermediateValues.h
+    ./src/KeepGround.h
     ./src/MapBuilder.h
     ./src/MMapCommon.h
     ./src/TerrainBuilder.h

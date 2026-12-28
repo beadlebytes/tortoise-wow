@@ -16,11 +16,9 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
-#include <algorithm>
 #include <cassert>
-#include <cctype>
-#include <set>
 #include "TerrainBuilder.h"
+#include "KeepGround.h"
 #include "MMapCommon.h"
 #include "MapBuilder.h"
 #include "MapTree.h"
@@ -31,19 +29,8 @@ bool gDoNotFilterDeepWater = false;
 
 std::string gMapSettingsFilename;
 
-// Buildings that keep the ground under them (--keepGroundUnder), lower case, without a "~Set<number>" ending. Filled before the build threads start, only read after.
-std::set<std::string> gKeepGroundUnder;
-
-// "Dsnightelfsmallhouse2~Set1.wmo" -> "dsnightelfsmallhouse2.wmo". Any other "~" belongs to the name: Farm~Human_Farm~Cd7F91Cb.wmo is not Farm.wmo.
-std::string KeepGroundName(std::string name)
-{
-    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-    size_t const set = name.rfind("~set");
-    size_t const ext = name.rfind('.');
-    if (set != std::string::npos && ext != std::string::npos && ext > set + 4 && name.find_first_not_of("0123456789", set + 4) == ext)
-        name.erase(set, ext - set);
-    return name;
-}
+// Buildings that keep the ground under them (--keepGroundUnder). Filled before the build threads start, only read after.
+MMAP::KeepGroundList gKeepGroundUnder;
 
 namespace MMAP
 {
@@ -794,6 +781,8 @@ namespace MMAP
         for (int i = 0; i < meshData.solidVerts.size(); ++i)
             terrainInsideModelsVerts[i] = -1.0f;
         uint32 keptUnder = 0;
+        uint32 keptUnderHigh = 0;
+        uint32 keptPoints = 0;
         for (uint32 i = 0; i < count; ++i)
         {
             ModelInstance instance = models[i];
@@ -804,10 +793,20 @@ namespace MMAP
                 continue;
 
             // open buildings (tents, bridges, platforms) stand on the ground: leave it there
-            if (!gKeepGroundUnder.empty() && gKeepGroundUnder.count(KeepGroundName(instance.name)))
+            float keepUnderHigher = 0.0f; // yards; 0: this building isn't listed with a height
+            if (!gKeepGroundUnder.empty())
             {
-                ++keptUnder;
-                continue;
+                KeepGroundList::const_iterator const listed = gKeepGroundUnder.find(KeepGroundName(instance.name));
+                if (listed != gKeepGroundUnder.end())
+                {
+                    if (listed->second <= 0.0f)
+                    {
+                        ++keptUnder;
+                        continue;
+                    }
+                    keepUnderHigher = listed->second;
+                    ++keptUnderHigh;
+                }
             }
 
             vector<GroupModel> groupModels;
@@ -831,7 +830,7 @@ namespace MMAP
                 for (int t = 0; t < mapVertsCount / 3; ++t)
                 {
                     // y, z, x
-                    Vector3 v(meshData.solidVerts[3*t+2], meshData.solidVerts[3*t], meshData.solidVerts[3*t+1] + 0.2f);
+                    Vector3 v(meshData.solidVerts[3*t+2], meshData.solidVerts[3*t], meshData.solidVerts[3*t+1] + kGroundLookHeight);
                     v.x *= -1.f;
                     v.y *= -1.f;
                     v -= position;
@@ -841,6 +840,13 @@ namespace MMAP
                     float inDist  = -1.0f;
                     if (it->IsUnderObject(v, up, isM2, &outDist, &inDist)) // inDist < outDist
                     {
+                        // listed with a height: only its low parts remove the ground
+                        if (keepUnderHigher > 0.0f && BuildingIsHigher(groupModels, v, up, scale, keepUnderHigher))
+                        {
+                            ++keptPoints;
+                            continue;
+                        }
+
                         // If terrain is under wmo, mark terrain as unwalkable
                         // If there are less than 1.5y between terrain and m2 then mark the terrain as unwalkable
                         if (!isM2 || inDist < 1.5f)
@@ -852,6 +858,8 @@ namespace MMAP
         }
         if (keptUnder)
             printf("[Map %03u] [%02u,%02u]: ground kept under %u listed buildings in or near it\n", mapID, tileX, tileY, keptUnder);
+        if (keptUnderHigh)
+            printf("[Map %03u] [%02u,%02u]: %u buildings listed with a height in or near it, %u times a high part left a ground point in place\n", mapID, tileX, tileY, keptUnderHigh, keptPoints);
         /// Correct triangles partially under models
         for (int i = 0; i < mapTrisCount / 3; ++i)
         {

@@ -18,6 +18,7 @@
 
 #include "MMapCommon.h"
 #include "MapBuilder.h"
+#include "KeepGround.h"
 
 #include <fstream>
 #include <set>
@@ -35,12 +36,11 @@ extern bool gDetailAreasGiven;
 extern bool gDetailCorners;
 extern bool gDoNotFilterDeepWater;
 extern std::string gMapSettingsFilename;
-extern std::set<std::string> gKeepGroundUnder;
-extern std::string KeepGroundName(std::string name);
+extern MMAP::KeepGroundList gKeepGroundUnder;
 
 using namespace MMAP;
 
-// one building model per line, such as Trolltent.wmo; empty lines and lines starting with # are left out
+// one building model per line, such as Trolltent.wmo, or with a height, 1000Needlesbridge.wmo 10; empty lines and lines starting with # are left out
 bool loadKeepGroundUnder(char const* path)
 {
     std::ifstream file(path);
@@ -52,13 +52,11 @@ bool loadKeepGroundUnder(char const* path)
         size_t const first = line.find_first_not_of(" \t\r");
         if (first == std::string::npos || line[first] == '#')
             continue;
-        std::string const name = KeepGroundName(line.substr(first, line.find_last_not_of(" \t\r") - first + 1));
-        if (name.size() < 5 || name.compare(name.size() - 4, 4, ".wmo") != 0)
+        if (!AddKeepGroundLine(line, gKeepGroundUnder))
         {
-            printf("--keepGroundUnder: '%s' is not a building model (.wmo)\n", line.c_str());
+            printf("--keepGroundUnder: '%s' is not a building model (.wmo), alone or with a height over 0 up to 500, or it is listed twice with different heights\n", line.c_str());
             return false;
         }
-        gKeepGroundUnder.insert(name);
     }
     if (gKeepGroundUnder.empty())
     {
@@ -169,7 +167,7 @@ void printUsage()
     printf("--force : Generate mmtiles even if it's already exist.\n");
     printf("--doNotFilterDeepWater : Generate navmesh on deep water.\n");
     printf("--floorUnderEdge [#] : Keep floor walkable under an edge at most this many yards above it, 0 to 1 (default 0 = off). Rounded down to height steps: 0.25 yards on maps 0 and 1, 0.1 elsewhere; under one step it is off.\n");
-    printf("--keepGroundUnder [file.*] : List of building models (.wmo), one per line, that keep the ground under them: tents, bridges, platforms. A ~Set1, ~Set2 ending doesn't count. Without it, ground under any building is removed.\n");
+    printf("--keepGroundUnder [file.*] : List of building models (.wmo), one per line, that keep the ground under them: tents, bridges, platforms. A ~Set1, ~Set2 ending doesn't count. With a number behind the model, only ground more than that many yards below the lowest part of the building over it stays. Without this option, ground under any building is removed.\n");
     printf("--detailDistance [#] : Yards between the points where the floor height is measured, 0.25 to 2 (default 2). Floor narrower than twice this gets no height points inside. Changes heights only, not where bots can walk.\n");
     printf("--detailAreas [file.*] : Places with their own --detailDistance, one per line: map x1 y1 x2 y2 distance (a box in game coordinates). It counts for every 21 yard block that the box reaches into, if it is smaller than --detailDistance.\n");
     printf("--detailCorners : Check the heights along an edge of a piece of floor against its corners as they are in the finished map, and add height points where they differ. With --detailAreas only in the blocks of the listed places.\n");
