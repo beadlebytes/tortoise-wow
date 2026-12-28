@@ -42,6 +42,7 @@
 #include "MassMailMgr.h"
 #include "ModelInstance.h"
 #include "MoveMap.h"                                       
+#include "NavMeshSwap.h"
 #include "MoveSpline.h"
 #include "MoveSplineInit.h"
 #include "Nostalrius.h"
@@ -13756,6 +13757,52 @@ bool ChatHandler::HandleFactionAtWarCommand(char* args)
 
 }
 
+
+// Console: replaces squares of the walking map while the server runs (NavMeshSwap.h).
+bool ChatHandler::HandleMmapsReloadCommand(char* args)
+{
+    if (m_session)
+    {
+        SendSysMessage("Only from the server console.");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    std::vector<MMAP::NavMeshSquare> squares;
+    while (char* name = ExtractArg(&args))
+    {
+        MMAP::NavMeshSquare square;
+        if (!MMAP::NavMeshSwap::ParseName(name, square))
+        {
+            PSendSysMessage("'%s' is not the name of a square. Nothing was changed.", name);
+            squares.clear();
+            break;
+        }
+        squares.push_back(square);
+    }
+    if (squares.empty())
+    {
+        PSendSysMessage("Syntax: mmaps reload <square> [<square> ...], at most %u.", static_cast<uint32>(MMAP::NavMeshSwap::kMaxSquares));
+        SendSysMessage("A square is the name of its file in data/mmaps: MMMAABB or MMMAABB.mmtile. MMM = map, "
+            "AA = 32 - world x / 533.33 (north to south), BB = 32 - world y / 533.33 (west to east), both rounded down.");
+        SendSysMessage("Put the new files in place first. Every file is checked before anything changes; one bad file refuses them all.");
+        SendSysMessage("Only the walking map is replaced: the building shapes (vmaps) must match it already. Saved travel routes are not changed.");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    for (MMAP::NavMeshSquare const& square : squares)
+        PSendSysMessage("%s.mmtile: map %u, middle at world x %.0f, y %.0f", square.Name().c_str(), square.mapId,
+            (CENTER_GRID_ID - square.first - 0.5f) * SIZE_OF_GRIDS, (CENTER_GRID_ID - square.second - 0.5f) * SIZE_OF_GRIDS);
+
+    std::vector<std::string> lines;
+    bool const queued = MMAP::NavMeshSwap::Instance().Queue(squares, lines);
+    for (std::string const& line : lines)
+        SendSysMessage(line.c_str());
+    if (!queued)
+        SetSentErrorMessage(true);
+    return queued;
+}
 
 bool ChatHandler::HandleMmapsPathCommand(char* args)
 {

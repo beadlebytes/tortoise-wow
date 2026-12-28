@@ -74,6 +74,7 @@
 #include "CharacterDatabaseCache.h"
 #include "CreatureGroups.h"
 #include "MoveMap.h"
+#include "NavMeshSwap.h"
 #include "SpellModMgr.h"
 #include "MovementBroadcaster.h"
 #include "HonorMgr.h"
@@ -219,6 +220,9 @@ World::~World()
 
 void World::Shutdown()
 {
+    // First: a module joins its worker threads below, and one may be waiting for the swap.
+    MMAP::NavMeshSwap::Instance().Cancel("the server is stopping");
+
     ScriptRegistry<WorldScript>::ForEachEnabledHook(WORLDHOOK_ON_SHUTDOWN, [](WorldScript* script)
     {
         script->OnShutdown();
@@ -2994,6 +2998,10 @@ void World::Update(uint32 diff)
 
     // And last, but not least handle the issued cli commands
     ProcessCliCommands();
+
+    // A navmesh square waiting to be replaced (.mmaps reload): here every map thread and the async tasks are done.
+    // It has to stay after both waits above and before the modules' OnUpdate, which starts new work.
+    MMAP::NavMeshSwap::Instance().Update();
 
     //cleanup unused GridMap objects as well as VMaps
     if (getConfig(CONFIG_BOOL_CLEANUP_TERRAIN))

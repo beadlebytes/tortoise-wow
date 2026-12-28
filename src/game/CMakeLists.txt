@@ -157,6 +157,7 @@ set (game_SRCS
     Maps/MapPersistentStateMgr.cpp
     Maps/MapReference.cpp
     Maps/MoveMap.cpp
+    Maps/NavMeshSwap.cpp
     Maps/PathFinder.cpp
     Maps/ScriptCommands.cpp
     Maps/ZoneScript.cpp
@@ -345,6 +346,9 @@ set (game_SRCS
     Maps/MapRefManager.h
     Maps/MoveMap.h
     Maps/MoveMapSharedDefines.h
+    Maps/NavMeshGate.h
+    Maps/NavMeshSwap.h
+    Maps/NavMeshTileCheck.h
     Maps/Path.h
     Maps/PathFinder.h
     Maps/ZoneScript.h

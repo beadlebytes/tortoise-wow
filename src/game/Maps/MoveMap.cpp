@@ -21,6 +21,9 @@
 #include "VMapFactory.h"
 #include "MoveMap.h"
 #include "MoveMapSharedDefines.h"
+#include "NavMeshGate.h"
+#include <chrono>
+#include <vector>
 
 namespace MMAP
 {
@@ -303,8 +306,163 @@ bool MMapManager::unloadMapInstance(uint32 mapId, std::thread::id instanceId)
     return true;
 }
 
+bool MMapManager::isTileLoaded(uint32 mapId, int32 x, int32 y)
+{
+    std::shared_lock<std::shared_mutex> rlock(loadedMMaps_lock);
+    MMapDataSet::const_iterator const itr = loadedMMaps.find(mapId);
+    if (itr == loadedMMaps.end())
+        return false;
+    MMapData* const mmap = itr->second;
+    rlock.unlock();
+
+    std::lock_guard<std::mutex> guard(mmap->tilesLoading_lock);
+    return mmap->mmapLoadedTiles.find(packTileID(x, y)) != mmap->mmapLoadedTiles.end();
+}
+
+namespace
+{
+// Links between a square and the others, both ways, and how many squares they lead to. The way back is counted in the
+// squares this one links to and in its eight neighbours: a link only one of the two has is a lost join too.
+void CountJoins(dtNavMesh const* mesh, dtTileRef ref, uint32& joins, uint32& neighbours)
+{
+    joins = 0;
+    neighbours = 0;
+    dtMeshTile const* const tile = mesh->getTileByRef(ref);
+    if (!tile || !tile->header)
+        return;
+    unsigned int const self = mesh->decodePolyIdTile(static_cast<dtPolyRef>(ref));
+
+    std::vector<unsigned int> others;
+    auto const note = [&others](unsigned int index)
+    {
+        for (unsigned int known : others)
+            if (known == index)
+                return;
+        others.push_back(index);
+    };
+    for (int i = 0; i < tile->header->polyCount; ++i)
+        for (unsigned int j = tile->polys[i].firstLink; j != DT_NULL_LINK; j = tile->links[j].next)
+        {
+            unsigned int const index = mesh->decodePolyIdTile(tile->links[j].ref);
+            if (index == self)
+                continue;
+            ++joins;
+            note(index);
+        }
+
+    for (int dx = -1; dx <= 1; ++dx)
+        for (int dy = -1; dy <= 1; ++dy)
+        {
+            dtMeshTile const* const other = dx || dy ? mesh->getTileAt(tile->header->x + dx, tile->header->y + dy, 0) : nullptr;
+            if (!other || !other->header)
+                continue;
+            uint32 back = 0;
+            for (int i = 0; i < other->header->polyCount; ++i)
+                for (unsigned int j = other->polys[i].firstLink; j != DT_NULL_LINK; j = other->links[j].next)
+                    if (mesh->decodePolyIdTile(other->links[j].ref) == self)
+                        ++back;
+            if (back)
+                note(mesh->decodePolyIdTile(static_cast<dtPolyRef>(mesh->getTileRef(other))));
+            joins += back;
+        }
+    neighbours = static_cast<uint32>(others.size());
+}
+}
+
+bool MMapManager::replaceTile(uint32 mapId, int32 x, int32 y, unsigned char* data, int32 size, MMapTileReplace& result)
+{
+    result = MMapTileReplace();
+
+    std::shared_lock<std::shared_mutex> rlock(loadedMMaps_lock);
+    MMapDataSet::const_iterator const itr = loadedMMaps.find(mapId);
+    if (itr == loadedMMaps.end())
+    {
+        result.error = "the map has no navmesh loaded";
+        return false;
+    }
+    MMapData* const mmap = itr->second;
+    rlock.unlock();
+    dtNavMesh* const mesh = mmap->navMesh;
+
+    std::lock_guard<std::mutex> guard(mmap->tilesLoading_lock);
+    MMapTileSet::iterator const loaded = mmap->mmapLoadedTiles.find(packTileID(x, y));
+    // const_cast: Detour hands out its squares read-only; only the flag below is written.
+    dtMeshTile* const oldTile = loaded == mmap->mmapLoadedTiles.end() ? nullptr :
+        const_cast<dtMeshTile*>(mesh->getTileByRef(loaded->second));
+    if (!oldTile || !oldTile->header)
+    {
+        result.error = "the square is not loaded, there is nothing to replace";
+        result.oldPutBack = true; // nothing was taken out
+        return false;
+    }
+    dtTileRef const oldRef = loaded->second;
+    dtMeshHeader const* const newHeader = reinterpret_cast<dtMeshHeader const*>(data);
+    if (newHeader->x != oldTile->header->x || newHeader->y != oldTile->header->y || newHeader->layer != oldTile->header->layer)
+    {
+        result.error = "the new data is of another square";
+        result.oldPutBack = true;
+        return false;
+    }
+
+    result.oldPolys = static_cast<uint32>(oldTile->header->polyCount);
+    result.newPolys = static_cast<uint32>(newHeader->polyCount);
+    CountJoins(mesh, oldRef, result.oldJoins, result.oldNeighbours);
+
+    std::chrono::steady_clock::time_point const start = std::chrono::steady_clock::now();
+    auto const took = [&start]()
+    {
+        return static_cast<uint32>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
+    };
+
+    // Without the flag removeTile hands the old data back instead of freeing it: it is kept until the new square is in.
+    int const oldFlags = oldTile->flags;
+    oldTile->flags &= ~DT_TILE_FREE_DATA;
+    unsigned char* oldData = nullptr;
+    int oldSize = 0;
+    dtStatus const removed = mesh->removeTile(oldRef, &oldData, &oldSize);
+    if (dtStatusFailed(removed) || !oldData)
+    {
+        // Only for a reference that is not valid, which was ruled out above; nothing was changed then.
+        oldTile->flags = oldFlags;
+        result.error = "Detour did not take the old square out";
+        result.oldPutBack = true;
+        return false;
+    }
+
+    // No lastRef: the square gets a new salt, so a reference into the old one is refused by every Detour call.
+    dtTileRef newRef = 0;
+    dtStatus const added = mesh->addTile(data, size, DT_TILE_FREE_DATA, 0, &newRef);
+    if (dtStatusFailed(added))
+    {
+        result.error = "Detour did not take the new square";
+        dtTileRef backRef = 0;
+        if (dtStatusSucceed(mesh->addTile(oldData, oldSize, oldFlags, oldRef, &backRef)))
+        {
+            loaded->second = backRef;
+            result.oldPutBack = true;
+        }
+        else
+        {
+            if (oldFlags & DT_TILE_FREE_DATA)
+                dtFree(oldData);
+            mmap->mmapLoadedTiles.erase(loaded);
+            --loadedTiles;
+        }
+        result.swapUs = took();
+        return false;
+    }
+
+    loaded->second = newRef;
+    result.swapUs = took();
+    if (oldFlags & DT_TILE_FREE_DATA)
+        dtFree(oldData);
+    CountJoins(mesh, newRef, result.newJoins, result.newNeighbours);
+    return true;
+}
+
 dtNavMesh const* MMapManager::GetNavMesh(uint32 mapId)
 {
+    NavMeshGate::Instance().NoteLookup();
     if (loadedMMaps.find(mapId) == loadedMMaps.end())
         return nullptr;
 
@@ -313,6 +471,7 @@ dtNavMesh const* MMapManager::GetNavMesh(uint32 mapId)
 
 dtNavMeshQuery const* MMapManager::GetNavMeshQuery(uint32 mapId)
 {
+    NavMeshGate::Instance().NoteLookup();
     if (loadedMMaps.find(mapId) == loadedMMaps.end())
         return nullptr;
 

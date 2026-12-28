@@ -398,6 +398,15 @@ void PathInfo::BuildPolyPath(const Vector3 &startPos, const Vector3 &endPos)
     uint32 pathStartIndex = 0;
     uint32 pathEndIndex = 0;
 
+    // The old path may lead through a square replaced since (NavMeshSwap.h): its polygons are gone, so all of it is
+    // planned again. The two cases below reuse the references without asking the navmesh.
+    for (uint32 i = 0; i < m_polyLength; ++i)
+        if (!m_navMesh->isValidPolyRef(m_pathPolyRefs[i]))
+        {
+            m_polyLength = 0;
+            break;
+        }
+
     if (m_polyLength)
     {
         for (pathStartIndex = 0; pathStartIndex < m_polyLength; ++pathStartIndex)

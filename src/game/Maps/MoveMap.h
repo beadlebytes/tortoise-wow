@@ -71,6 +71,20 @@ namespace MMAP
 
     typedef std::unordered_map<uint32, MMapData*> MMapDataSet;
 
+    // What MMapManager::replaceTile did (NavMeshSwap.h logs it).
+    struct MMapTileReplace
+    {
+        uint32 oldPolys = 0;
+        uint32 newPolys = 0;
+        uint32 oldJoins = 0;        // links between this square and others, both ways
+        uint32 newJoins = 0;
+        uint32 oldNeighbours = 0;   // squares it is linked with
+        uint32 newNeighbours = 0;
+        uint32 swapUs = 0;          // taking the old one out and putting the new one in
+        bool oldPutBack = false;    // on failure: the old square is in the navmesh as before
+        char const* error = nullptr;
+    };
+
     // singelton class
     // holds all all access to mmap loading unloading and meshes
     class MMapManager
@@ -83,6 +97,11 @@ namespace MMAP
             bool loadGameObject(uint32 displayId);
             bool unloadMap(uint32 mapId, int32 x, int32 y);
             bool unloadMap(uint32 mapId);
+            bool isTileLoaded(uint32 mapId, int32 x, int32 y);
+            // Puts data (checked, from dtAlloc) in the place of the loaded square x, y (as in loadMap). Every polygon
+            // reference into the old square is invalid afterwards. True: the navmesh owns data. False: the caller
+            // still does. Only while no other thread reads the navmesh (NavMeshGate.h).
+            bool replaceTile(uint32 mapId, int32 x, int32 y, unsigned char* data, int32 size, MMapTileReplace& result);
             bool unloadMapInstance(uint32 mapId, std::thread::id instanceId);
 
             // The returned [dtNavMeshQuery const*] is NOT threadsafe
