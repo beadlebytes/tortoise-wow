@@ -6,6 +6,10 @@
 bool gForceOutput = false;
 float gFloorUnderEdge = 0.0f;
 
+// Yards between the points where the floor height is measured (--detailDistance). Pieces of floor narrower than
+// twice this get no height points inside.
+float gDetailDistance = 2.0f;
+
 static const int NAVMESHSET_MAGIC = 'M' << 24 | 'S' << 16 | 'E' << 8 | 'T'; //'MSET';
 static const int NAVMESHSET_VERSION = 1;
 
@@ -377,7 +381,7 @@ namespace MMAP
         config.borderSize = config.walkableRadius + 3;
         config.width = config.tileSize + config.borderSize * 2;
         config.height = config.tileSize + config.borderSize * 2;
-        config.detailSampleDist = 2.0f; // sampling distance to use when generating the detail mesh
+        config.detailSampleDist = gDetailDistance; // sampling distance to use when generating the detail mesh
         config.detailSampleMaxError = 0.5f; // Vertical precision
         int inWaterGround = config.walkableHeight;
         int stepForGroundInheriteWater = (int)ceilf(30.0f / config.ch);

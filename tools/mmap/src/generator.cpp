@@ -28,6 +28,7 @@
 
 extern bool gForceOutput;
 extern float gFloorUnderEdge;
+extern float gDetailDistance;
 extern bool gDoNotFilterDeepWater;
 extern std::string gMapSettingsFilename;
 extern std::set<std::string> gKeepGroundUnder;
@@ -124,6 +125,7 @@ void printUsage()
     printf("--doNotFilterDeepWater : Generate navmesh on deep water.\n");
     printf("--floorUnderEdge [#] : Keep floor walkable under an edge at most this many yards above it, 0 to 1 (default 0 = off). Rounded down to height steps: 0.25 yards on maps 0 and 1, 0.1 elsewhere; under one step it is off.\n");
     printf("--keepGroundUnder [file.*] : List of building models (.wmo), one per line, that keep the ground under them: tents, bridges, platforms. A ~Set1, ~Set2 ending doesn't count. Without it, ground under any building is removed.\n");
+    printf("--detailDistance [#] : Yards between the points where the floor height is measured, 0.25 to 2 (default 2). Floor narrower than twice this gets no height points inside. Changes heights only, not where bots can walk.\n");
     printf("--offMeshInput [file.*] : Path to file containing off mesh connections data.\n\n");
     printf("Example:\nmovemapgen (generate all mmap with default arg\n"
            "movemapgen 0 (generate map 0)\n"
@@ -291,6 +293,21 @@ bool handleArgs(int argc, char** argv,
                 return false;
             }
             gFloorUnderEdge = yards;
+        }
+        else if (strcmp(argv[i], "--detailDistance") == 0)
+        {
+            param = argv[++i];
+            if (!param)
+                return false;
+
+            char* end = nullptr;
+            float yards = strtof(param, &end);
+            if (end == param || *end || !(yards >= 0.25f && yards <= 2.0f))
+            {
+                printf("invalid option for '--detailDistance'\n");
+                return false;
+            }
+            gDetailDistance = yards;
         }
         else if (strcmp(argv[i], "--keepGroundUnder") == 0)
         {
