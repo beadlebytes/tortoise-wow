@@ -406,32 +406,38 @@ namespace MMAP
         tileCfg.width = config.tileSize + config.borderSize * 2;
         tileCfg.height = config.tileSize + config.borderSize * 2;
 
-        int finerBlocks = 0;
-        // The smallest distance of the listed places that reach into a block, without its border. Blocks of the next
-        // tile (-1 and TILES_PER_MAP) count too. The builder's axes are (y, z, x) of the game.
+        int listedBlocks = 0;
+        // Does a listed place reach into a block, without the block's border? Blocks of the next tile (-1 and TILES_PER_MAP)
+        // count too, and both tiles have to come to the same answer: their sums for one border differ by up to .001 yd, so
+        // a place has to reach a little way in. The builder's axes are (y, z, x) of the game.
+        auto const reachesInto = [&](DetailArea const& area, int x, int y)
+        {
+            float const inside = 0.005f;
+            float const blockYards = config.tileSize * config.cs;
+            float const minY = config.bmin[0] + x * blockYards;
+            float const minX = config.bmin[2] + y * blockYards;
+            return area.map == mapID && area.minX < minX + blockYards - inside && area.maxX > minX + inside &&
+                area.minY < minY + blockYards - inside && area.maxY > minY + inside;
+        };
+        auto const isListed = [&](int x, int y)
+        {
+            for (DetailArea const& area : gDetailAreas)
+                if (reachesInto(area, x, y))
+                    return true;
+            return false;
+        };
+        // The smallest distance of the listed places in a block.
         auto const blockDetailDistance = [&](int x, int y)
         {
             float distance = config.detailSampleDist;
-            float const blockYards = config.tileSize * config.cs;
-            float const minY = config.bmin[0] + x * blockYards;
-            float const minX = config.bmin[2] + y * blockYards;
             for (DetailArea const& area : gDetailAreas)
-                if (area.map == mapID && area.minX < minX + blockYards && area.maxX > minX && area.minY < minY + blockYards && area.maxY > minY)
+                if (reachesInto(area, x, y))
                     distance = rcMin(distance, area.distance);
             return distance;
         };
-
         auto const blockKeepsCorners = [&](int x, int y)
         {
-            if (!gDetailCorners || !gDetailAreasGiven)
-                return gDetailCorners;
-            float const blockYards = config.tileSize * config.cs;
-            float const minY = config.bmin[0] + x * blockYards;
-            float const minX = config.bmin[2] + y * blockYards;
-            for (DetailArea const& area : gDetailAreas)
-                if (area.map == mapID && area.minX < minX + blockYards && area.maxX > minX && area.minY < minY + blockYards && area.maxY > minY)
-                    return true;
-            return false;
+            return gDetailCorners && (!gDetailAreasGiven || isListed(x, y));
         };
 
         // build all tiles
@@ -458,8 +464,8 @@ namespace MMAP
                 // An edge between two blocks uses the larger distance of both, or their heights would not meet there.
                 float const borderSampleDist[4] = { blockDetailDistance(x - 1, y), blockDetailDistance(x + 1, y), blockDetailDistance(x, y - 1), blockDetailDistance(x, y + 1) };
                 bool const borderKeepCorners[4] = { blockKeepsCorners(x - 1, y), blockKeepsCorners(x + 1, y), blockKeepsCorners(x, y - 1), blockKeepsCorners(x, y + 1) };
-                if (tileCfg.detailSampleDist < config.detailSampleDist)
-                    ++finerBlocks;
+                if (isListed(x, y))
+                    ++listedBlocks;
 
                 // NOSTALRIUS - MMAPS TILE GENERATION
                 /// 1. Alloc heightfield for walkable areas
@@ -637,8 +643,8 @@ namespace MMAP
                 tile.cset = nullptr;
             }
         }
-        if (finerBlocks)
-            printf("%s %d of %d blocks with their own height distance\n", tileString, finerBlocks, TILES_PER_MAP * TILES_PER_MAP);
+        if (listedBlocks)
+            printf("%s %d of %d blocks with a listed place\n", tileString, listedBlocks, TILES_PER_MAP * TILES_PER_MAP);
 
         // merge per tile poly and detail meshes
         rcPolyMesh** pmmerge = new rcPolyMesh * [TILES_PER_MAP * TILES_PER_MAP];

@@ -709,8 +709,12 @@ static bool buildPolyDetail(rcContext* ctx, const float* in, const int nin,
 				pos[2] = vj[2] + dz*u;
 				// The end points of the edge are corners of the polygon, and the finished mesh has the corner's height there.
 				// With the height of the cell instead, a corner above the floor goes unnoticed along the whole edge.
+				// All points but the corners are raised by one height step at the end, so here the corner is that much lower.
 				if (edgeKeepCorners[j] && (k == 0 || k == nn))
+				{
+					pos[1] -= chf.ch;
 					continue;
+				}
 				pos[1] = getHeight(pos[0],pos[1],pos[2], cs, ics, chf.ch, heightSearchRadius, hp)*chf.ch;
 			}
 			// Simplify samples.
