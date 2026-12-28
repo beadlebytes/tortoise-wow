@@ -728,6 +728,22 @@ namespace MMAP
                 exit(0);
                 continue;
             }
+            // Detour counts the height points inside the polygons in 16 bits and starts again at 0 without a word:
+            // later polygons would then get the heights of others.
+            int innerHeightPoints = 0;
+            if (params.detailMeshes && params.polys)
+                for (int i = 0; i < params.polyCount; ++i)
+                {
+                    int corners = 0;
+                    while (corners < params.nvp && params.polys[i * params.nvp * 2 + corners] != RC_MESH_NULL_IDX)
+                        ++corners;
+                    innerHeightPoints += int(params.detailMeshes[i * 4 + 1]) - corners;
+                }
+            if (innerHeightPoints > 0xffff)
+            {
+                printf("%s Too many height points! (%d, most 65535) Use a larger --detailDistance.\n", tileString, innerHeightPoints);
+                exit(1);
+            }
             if (!params.vertCount || !params.verts)
             {
                 // occurs mostly when adjacent tiles have models
