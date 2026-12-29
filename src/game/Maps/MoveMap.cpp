@@ -23,6 +23,7 @@
 #include "MoveMapSharedDefines.h"
 #include "NavMeshGate.h"
 #include "Detour/Include/DetourNode.h"
+#include <atomic>
 #include <chrono>
 #include <vector>
 
@@ -556,7 +557,9 @@ dtNavMeshQuery const* MMapManager::GetLongNavMeshQuery(uint32 mapId, int32 maxNo
     if (dtStatusFailed(query->init(mmap->navMesh, maxNodes)))
     {
         dtFreeNavMeshQuery(query);
-        sLog.outError("MMAP:GetLongNavMeshQuery: Failed to initialize dtNavMeshQuery for mapId %03u, %i nodes", mapId, maxNodes);
+        static std::atomic<bool> said{ false }; // once: the caller asks again at each search and uses the usual query
+        if (!said.exchange(true))
+            sLog.outError("MMAP:GetLongNavMeshQuery: Failed to initialize dtNavMeshQuery for mapId %03u, %i nodes", mapId, maxNodes);
         return nullptr;
     }
 

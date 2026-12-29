@@ -122,8 +122,8 @@ namespace MMAP
                 m_change.notify_all();
             }
 
-            // Called for each navmesh lookup (MMapManager::GetNavMeshQuery, GetNavMesh): one atomic read. A lookup by
-            // another thread during a swap is a reader nobody registered: counted, and held until the swap ends.
+            // Called for each navmesh lookup (MMapManager::GetNavMeshQuery, GetLongNavMeshQuery, GetNavMesh): one atomic read.
+            // A lookup by another thread during a swap is a reader nobody registered: counted, and held until the swap ends.
             void NoteLookup()
             {
                 if (!m_swapping.load(std::memory_order_seq_cst))
