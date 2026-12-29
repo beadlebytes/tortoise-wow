@@ -297,12 +297,14 @@ const dtNavMeshParams* dtNavMesh::getParams() const
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////
-int dtNavMesh::findConnectingPolys(const float* va, const float* vb,
-								   const dtMeshTile* tile, int side,
-								   dtPolyRef* con, float* conarea, int maxcon) const
+// Altered for this server (the original goes through every polygon of the tile for each border edge): only the given
+// polygons are tried, 'polys' holds their indices in rising order. Null: the first 'npolys' polygons of the tile.
+// The order decides which matches fill 'con' and how the links are chained: it must stay that of the tile.
+static int findConnectingPolysAmong(const int* polys, const int npolys, const dtPolyRef base,
+									const float* va, const float* vb,
+									const dtMeshTile* tile, int side,
+									dtPolyRef* con, float* conarea, int maxcon)
 {
-	if (!tile) return 0;
-	
 	float amin[2], amax[2];
 	calcSlabEndPoints(va, vb, amin, amax, side);
 	const float apos = getSlabCoord(va, side);
@@ -312,10 +314,9 @@ int dtNavMesh::findConnectingPolys(const float* va, const float* vb,
 	unsigned short m = DT_EXT_LINK | (unsigned short)side;
 	int n = 0;
 	
-	dtPolyRef base = getPolyRefBase(tile);
-	
-	for (int i = 0; i < tile->header->polyCount; ++i)
+	for (int c = 0; c < npolys; ++c)
 	{
+		const int i = polys ? polys[c] : c;
 		dtPoly* poly = &tile->polys[i];
 		const int nv = poly->vertCount;
 		for (int j = 0; j < nv; ++j)
@@ -348,6 +349,39 @@ int dtNavMesh::findConnectingPolys(const float* va, const float* vb,
 		}
 	}
 	return n;
+}
+
+int dtNavMesh::findConnectingPolys(const float* va, const float* vb,
+								   const dtMeshTile* tile, int side,
+								   dtPolyRef* con, float* conarea, int maxcon) const
+{
+	if (!tile) return 0;
+	
+	return findConnectingPolysAmong(0, tile->header->polyCount, getPolyRefBase(tile), va, vb, tile, side, con, conarea, maxcon);
+}
+
+// Altered for this server: the polygons of the tile with an edge open to 'side', in rising order. To be freed with dtFree.
+// Null if there is no memory for it.
+static int* collectBorderPolys(const dtMeshTile* tile, const int side, int& npolys)
+{
+	npolys = 0;
+	int* polys = (int*)dtAlloc(sizeof(int)*dtMax(tile->header->polyCount, 1), DT_ALLOC_TEMP);
+	if (!polys) return 0;
+	
+	const unsigned short m = DT_EXT_LINK | (unsigned short)side;
+	for (int i = 0; i < tile->header->polyCount; ++i)
+	{
+		const dtPoly* poly = &tile->polys[i];
+		for (int j = 0; j < (int)poly->vertCount; ++j)
+		{
+			if (poly->neis[j] == m)
+			{
+				polys[npolys++] = i;
+				break;
+			}
+		}
+	}
+	return polys;
 }
 
 void dtNavMesh::unconnectLinks(dtMeshTile* tile, dtMeshTile* target)
@@ -388,6 +422,12 @@ void dtNavMesh::connectExtLinks(dtMeshTile* tile, dtMeshTile* target, int side)
 {
 	if (!tile) return;
 	
+	// Altered for this server: the few polygons on the shared border are collected once instead of being looked for
+	// among all of them at every edge. Layers of one tile (side -1, any direction) are still searched in full.
+	int nborder = 0;
+	int* border = (target && side != -1) ? collectBorderPolys(target, dtOppositeTile(side), nborder) : 0;
+	const dtPolyRef targetBase = border ? getPolyRefBase(target) : 0;
+	
 	// Connect border links.
 	for (int i = 0; i < tile->header->polyCount; ++i)
 	{
@@ -412,7 +452,9 @@ void dtNavMesh::connectExtLinks(dtMeshTile* tile, dtMeshTile* target, int side)
 			const float* vb = &tile->verts[poly->verts[(j+1) % nv]*3];
 			dtPolyRef nei[4];
 			float neia[4*2];
-			int nnei = findConnectingPolys(va,vb, target, dtOppositeTile(dir), nei,neia,4);
+			int nnei = border ?
+				findConnectingPolysAmong(border, nborder, targetBase, va,vb, target, dtOppositeTile(dir), nei,neia,4) :
+				findConnectingPolys(va,vb, target, dtOppositeTile(dir), nei,neia,4);
 			for (int k = 0; k < nnei; ++k)
 			{
 				unsigned int idx = allocLink(tile);
@@ -449,6 +491,8 @@ void dtNavMesh::connectExtLinks(dtMeshTile* tile, dtMeshTile* target, int side)
 			}
 		}
 	}
+	
+	dtFree(border);
 }
 
 void dtNavMesh::connectExtOffMeshLinks(dtMeshTile* tile, dtMeshTile* target, int side)
