@@ -22,6 +22,7 @@
 #include "MoveMap.h"
 #include "MoveMapSharedDefines.h"
 #include "NavMeshGate.h"
+#include "Detour/Include/DetourNode.h"
 #include <chrono>
 #include <vector>
 
@@ -291,6 +292,13 @@ bool MMapManager::unloadMapInstance(uint32 mapId, std::thread::id instanceId)
     }
 
     MMapData* mmap = loadedMMaps[mapId];
+    NavMeshQuerySet::iterator const longQuery = mmap->longNavMeshQueries.find(instanceId);
+    if (longQuery != mmap->longNavMeshQueries.end())
+    {
+        dtFreeNavMeshQuery(longQuery->second);
+        mmap->longNavMeshQueries.erase(longQuery);
+    }
+
     if (mmap->navMeshQueries.find(instanceId) == mmap->navMeshQueries.end())
     {
         DEBUG_LOG("MMAP:unloadMapInstance: Asked to unload not loaded dtNavMeshQuery mapId %03u instanceId %u", mapId, instanceId);
@@ -521,6 +529,44 @@ dtNavMeshQuery const* MMapManager::GetNavMeshQuery(uint32 mapId)
         navMeshQuery = it->second;
 
     return navMeshQuery;
+}
+
+dtNavMeshQuery const* MMapManager::GetLongNavMeshQuery(uint32 mapId, int32 maxNodes)
+{
+    NavMeshGate::Instance().NoteLookup();
+    MMapData* mmap = nullptr;
+    {
+        std::shared_lock<std::shared_mutex> lock(loadedMMaps_lock);
+        MMapDataSet::const_iterator const itr = loadedMMaps.find(mapId);
+        if (itr == loadedMMaps.end())
+            return nullptr;
+        mmap = itr->second;
+    }
+
+    std::thread::id const tid = std::this_thread::get_id();
+    {
+        std::shared_lock<std::shared_mutex> lock(mmap->navMeshQueries_lock);
+        NavMeshQuerySet::const_iterator const it = mmap->longNavMeshQueries.find(tid);
+        if (it != mmap->longNavMeshQueries.end() && it->second->getNodePool()->getMaxNodes() == maxNodes)
+            return it->second;
+    }
+
+    dtNavMeshQuery* const query = dtAllocNavMeshQuery();
+    MANGOS_ASSERT(query);
+    if (dtStatusFailed(query->init(mmap->navMesh, maxNodes)))
+    {
+        dtFreeNavMeshQuery(query);
+        sLog.outError("MMAP:GetLongNavMeshQuery: Failed to initialize dtNavMeshQuery for mapId %03u, %i nodes", mapId, maxNodes);
+        return nullptr;
+    }
+
+    // Only this thread uses its entry; the lock is for the container.
+    std::unique_lock<std::shared_mutex> lock(mmap->navMeshQueries_lock);
+    dtNavMeshQuery*& mine = mmap->longNavMeshQueries[tid];
+    if (mine)
+        dtFreeNavMeshQuery(mine);
+    mine = query;
+    return query;
 }
 
 bool MMapManager::loadGameObject(uint32 displayId)

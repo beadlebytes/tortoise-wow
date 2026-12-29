@@ -55,6 +55,8 @@ namespace MMAP
         {
             for (const auto& itr : navMeshQueries)
                 dtFreeNavMeshQuery(itr.second);
+            for (const auto& itr : longNavMeshQueries)
+                dtFreeNavMeshQuery(itr.second);
 
             if (navMesh)
                 dtFreeNavMesh(navMesh);
@@ -64,6 +66,7 @@ namespace MMAP
 
         // we have to use single dtNavMeshQuery for every instance, since those are not thread safe
         NavMeshQuerySet navMeshQueries; // threadId to query
+        NavMeshQuerySet longNavMeshQueries; // the same with more nodes, only for threads that asked (GetLongNavMeshQuery)
         std::shared_mutex navMeshQueries_lock;
         MMapTileSet mmapLoadedTiles; // maps [map grid coords] to [dtTile]
         std::mutex tilesLoading_lock;
@@ -105,6 +108,9 @@ namespace MMAP
             // The returned [dtNavMeshQuery const*] is NOT threadsafe
             // Returns a NavMeshQuery valid for current thread only.
             dtNavMeshQuery const* GetNavMeshQuery(uint32 mapId);
+            // The same with room for maxNodes nodes instead of 2048, for a long search. A thread that never asks has none.
+            // Asking with another number replaces this thread's: do not keep the pointer over a second call.
+            dtNavMeshQuery const* GetLongNavMeshQuery(uint32 mapId, int32 maxNodes);
             dtNavMeshQuery const* GetModelNavMeshQuery(uint32 displayId);
             dtNavMesh const* GetNavMesh(uint32 mapId);
 

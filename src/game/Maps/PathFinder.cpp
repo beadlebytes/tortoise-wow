@@ -190,6 +190,12 @@ void PathInfo::setPathLengthLimit(float dist)
     m_pointPathLimit = std::min<uint32>(MAX_POINT_PATH_LENGTH, uint32(dist / SMOOTH_PATH_STEP_SIZE));
 }
 
+void PathInfo::SetLongSearch(int32 maxNodes, uint32 steerPoints)
+{
+    m_longSearchNodes = maxNodes;
+    m_steerPoints = std::min<uint32>(std::max<uint32>(steerPoints, STEER_POINTS), MAX_STEER_POINTS);
+}
+
 bool PathInfo::calculate(float destX, float destY, float destZ, bool forceDest, bool offsets)
 {
     float x, y, z;
@@ -211,7 +217,11 @@ bool PathInfo::calculate(Vector3 const& start, Vector3 dest, bool forceDest, boo
         m_navMeshQuery = mmap->GetModelNavMeshQuery(m_transport->GetDisplayId());
     }
     else
-        m_navMeshQuery = mmap->GetNavMeshQuery(srcMapId());
+    {
+        m_navMeshQuery = m_longSearchNodes ? mmap->GetLongNavMeshQuery(srcMapId(), m_longSearchNodes) : nullptr;
+        if (!m_navMeshQuery)
+            m_navMeshQuery = mmap->GetNavMeshQuery(srcMapId());
+    }
 
     if (m_navMeshQuery)
         m_navMesh = m_navMeshQuery->getAttachedNavMesh();
@@ -828,13 +838,12 @@ int fixupShortcuts(dtPolyRef* path, int npath, dtNavMeshQuery const* navQuery)
 bool PathInfo::getSteerTarget(const float* startPos, const float* endPos, const float minTargetDist, const dtPolyRef* path, const uint32 pathSize, float* steerPos, unsigned char& steerPosFlag, dtPolyRef& steerPosRef) const
 {
     // Find steer target.
-    static const uint32 MAX_STEER_POINTS = 3;
     float steerPath[MAX_STEER_POINTS * VERTEX_SIZE];
     unsigned char steerPathFlags[MAX_STEER_POINTS];
     dtPolyRef steerPathPolys[MAX_STEER_POINTS];
     uint32 nsteerPath = 0;
     dtStatus dtResult = m_navMeshQuery->findStraightPath(startPos, endPos, path, pathSize,
-                        steerPath, steerPathFlags, steerPathPolys, (int*)&nsteerPath, MAX_STEER_POINTS);
+                        steerPath, steerPathFlags, steerPathPolys, (int*)&nsteerPath, m_steerPoints);
     if (!nsteerPath || dtStatusFailed(dtResult))
         return false;
 

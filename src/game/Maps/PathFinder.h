@@ -66,6 +66,10 @@ struct PathSource
 #define MAX_PATH_LENGTH         256
 #define MAX_POINT_PATH_LENGTH   256
 
+// Corners of the path that findSmoothPath looks ahead for the next one to walk to: the usual number and the most.
+#define STEER_POINTS            3
+#define MAX_STEER_POINTS        32
+
 #define VERTEX_SIZE       3
 #define INVALID_POLYREF   0
 
@@ -117,6 +121,9 @@ class PathInfo
         // A per-area travel cost for this finder's queries (detour default 1.0): a caller can make a slow
         // surface such as deep water cost more than its length, so routes take it only when land is much longer.
         void SetAreaCost(int area, float cost) { m_filter.setAreaCost(area, cost); }
+        // For a way the usual search gives up on: room for this many nodes (2048 is usual, MMapManager::GetLongNavMeshQuery)
+        // and this many corners looked ahead. Costs more time; creatures never ask for it.
+        void SetLongSearch(int32 maxNodes, uint32 steerPoints);
         static dtPolyRef FindWalkPoly(dtNavMeshQuery const* query, float const* pointYZX, dtQueryFilter const& filter, float* closestPointYZX, float zSearchDist = 10.0f);
         void SetTransport(Transport* t) { m_transport = t; }
         Transport* GetTransport() const { return m_transport; }
@@ -142,6 +149,8 @@ class PathInfo
         const dtNavMesh*        m_navMesh;          // the nav mesh
         const dtNavMeshQuery*   m_navMeshQuery;     // the nav mesh query used to find the path
         uint32          m_targetAllowedFlags;
+        int32           m_longSearchNodes = 0;      // SetLongSearch; 0 = the usual query
+        uint32          m_steerPoints = STEER_POINTS;
 
         dtQueryFilter m_filter;                     // use single filter for all movements, update it when needed
 
