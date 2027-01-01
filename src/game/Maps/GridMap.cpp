@@ -24,6 +24,7 @@
 #include "DBCEnums.h"
 #include "DBCStores.h"
 #include "GridMap.h"
+#include "ThreadWaits.h"
 #include "VMapFactory.h"
 #include "MoveMap.h"
 #include "World.h"
@@ -1154,6 +1155,7 @@ GridMap* TerrainInfo::LoadMapAndVMap(const uint32 x, const uint32 y)
     // double checked lock pattern
     if (!m_GridMaps[x][y])
     {
+        ThreadWaits::Timer const loadTimer(ThreadWaits::Mine().mapLoad);
         LOCK_GUARD lock(m_mutex);
 
         if (!m_GridMaps[x][y])

@@ -538,7 +538,7 @@ std::string Log::GetTimestampStr()
 
 void Log::outString()
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     std::shared_lock<std::shared_mutex> l{ logLock };
 
@@ -557,7 +557,7 @@ void Log::outString()
 
 void Log::outString( const char * str, ... )
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     if (!str)
         return;
@@ -598,7 +598,7 @@ void Log::outString( const char * str, ... )
 
 void Log::outInfo( const char * str, ...)
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     if (!str)
         return;
@@ -629,7 +629,7 @@ void Log::outInfo( const char * str, ...)
 
 void Log::outHonor(const char *str, ...)
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     if (!str)
         return;
@@ -675,7 +675,7 @@ void Log::outHonor(const char *str, ...)
 
 void Log::outRaid(const char* str, ...)
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     if (!str)
         return;
@@ -701,7 +701,7 @@ void Log::outRaid(const char* str, ...)
 
 void Log::outError( const char * err, ... )
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     if (!err)
         return;
@@ -742,7 +742,7 @@ void Log::outError( const char * err, ... )
 
 void Log::outErrorDb()
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     std::shared_lock<std::shared_mutex> l{ logLock };
 
@@ -770,7 +770,7 @@ void Log::outErrorDb()
 
 void Log::outErrorDb( const char * err, ... )
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     if (!err)
         return;
@@ -825,7 +825,7 @@ void Log::outErrorDb( const char * err, ... )
 
 void Log::outBasic( const char * str, ... )
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     if (!str)
         return;
@@ -867,7 +867,7 @@ void Log::outBasic( const char * str, ... )
 
 void Log::outDetail( const char * str, ... )
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     if (!str)
         return;
@@ -912,7 +912,7 @@ void Log::outDetail( const char * str, ... )
 
 void Log::outDebug( const char * str, ... )
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     if (!str)
         return;
@@ -956,7 +956,7 @@ void Log::outDebug( const char * str, ... )
 
 void Log::outWarden(const char *wrd, ...)
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     if (!wrd)
         return;
@@ -1001,7 +1001,7 @@ void Log::outWarden(const char *wrd, ...)
 
 void Log::outWardenDebug(const char *wrd, ...)
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     if (!m_wardenDebug)
         return;
@@ -1049,7 +1049,7 @@ void Log::outWardenDebug(const char *wrd, ...)
 
 void Log::outAnticheat(const char* detector, const char* player, const char* reason, const char* penalty)
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     if (!detector || !player || !reason || !penalty)
         return;
@@ -1083,7 +1083,7 @@ void Log::outAnticheat(const char* detector, const char* player, const char* rea
 //For application-level Discord bot logging.
 void Log::outDiscord(char const* str, ...)
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     if (!str)
         return;
@@ -1114,7 +1114,7 @@ void Log::outDiscord(char const* str, ...)
 //For internal Discord hooks such as rate limits and bad gateways.
 void Log::outDiscordCore(char const* str)
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     if (!str)
         return;
@@ -1135,7 +1135,7 @@ void Log::outDiscordCore(char const* str)
 
 void Log::outSpam(const char* wrd, ...)
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     if (!wrd)
         return;
@@ -1156,7 +1156,7 @@ void Log::outSpam(const char* wrd, ...)
 
 void Log::outCommand( uint32 account, const char * str, ... )
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     if (!str)
         return;
@@ -1224,7 +1224,7 @@ void Log::outWorldPacketDump(ACE_HANDLE socketHandle, uint32 opcode,
                              char const* opcodeName, ByteBuffer const* packet,
                              bool incoming)
 {
-    ThreadWaits::LogTimer const logTimer;
+    ThreadWaits::Timer const logTimer(ThreadWaits::Mine().log);
 
     if (!worldLogfile)
         return;

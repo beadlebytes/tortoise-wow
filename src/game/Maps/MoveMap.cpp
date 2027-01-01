@@ -145,8 +145,7 @@ bool MMapManager::loadMap(uint32 mapId, int32 x, int32 y)
         return false;
 
     // load this tile :: mmaps/MMMXXYY.mmtile
-    ThreadWaits::Counts& waits = ThreadWaits::Mine();
-    ThreadWaits::Timer const loadTimer(waits.tileLoads, waits.tileLoadUs);
+    ThreadWaits::Timer const loadTimer(ThreadWaits::Mine().mapLoad);
     uint32 pathLen = sWorld.GetDataPath().length() + strlen("mmaps/%03i%02i%02i.mmtile") + 1;
     char *fileName = new char[pathLen];
     snprintf(fileName, pathLen, (sWorld.GetDataPath() + "mmaps/%03i%02i%02i.mmtile").c_str(), mapId, y, x);

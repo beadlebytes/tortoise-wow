@@ -10,15 +10,19 @@
 // Plain numbers of the thread's own: no lock, no atomic. Each thread reads only its own.
 namespace ThreadWaits
 {
+struct Part
+{
+    std::uint32_t count = 0;
+    std::uint64_t us = 0;
+    std::uint32_t depth = 0; // open now: one inside another of the same kind counts once
+};
+
 struct Counts
 {
-    std::uint32_t logLines = 0;     // lines through the functions of Log.cpp (not the named log files of Log::out)
-    std::uint64_t logUs = 0;        // writing and flushing them, and waiting for the log's lock
-    std::uint32_t tileWaits = 0;    // times a map's navmesh square lock was taken by another thread
-    std::uint64_t tileWaitUs = 0;
-    std::uint32_t tileLoads = 0;    // navmesh squares read from disk, or looked for there in vain
-    std::uint64_t tileLoadUs = 0;
-    std::uint32_t logDepth = 0;     // log functions open: one that calls another counts once
+    Part log;       // calls to the functions of Log.cpp, with the wait for the log's lock (not the named files of Log::out)
+    Part mapLoad;   // map squares (ground, buildings, navmesh) read from disk or looked for there in vain, with the wait for
+                    // another thread that reads one of the same map
+    Part tileLock;  // times another thread held the lock of a map's navmesh squares
 };
 
 inline Counts& Mine()
@@ -33,42 +37,24 @@ inline std::uint64_t NowUs()
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-// One line through the log, from construction to destruction. Stands before the log's lock.
-class LogTimer
-{
-public:
-    LogTimer() : m_outer(Mine().logDepth++ == 0), m_startUs(m_outer ? NowUs() : 0) {}
-    ~LogTimer()
-    {
-        Counts& counts = Mine();
-        --counts.logDepth;
-        if (!m_outer)
-            return;
-        ++counts.logLines;
-        counts.logUs += NowUs() - m_startUs;
-    }
-    LogTimer(LogTimer const&) = delete;
-    LogTimer& operator=(LogTimer const&) = delete;
-private:
-    bool m_outer;
-    std::uint64_t m_startUs;
-};
-
-// Adds the time from construction to destruction to one count and its time.
+// Adds the time from construction to destruction to one part. Stands before the lock whose wait it counts.
 class Timer
 {
 public:
-    Timer(std::uint32_t& count, std::uint64_t& us) : m_count(count), m_us(us), m_startUs(NowUs()) {}
+    explicit Timer(Part& part) : m_part(part), m_outer(part.depth++ == 0), m_startUs(m_outer ? NowUs() : 0) {}
     ~Timer()
     {
-        ++m_count;
-        m_us += NowUs() - m_startUs;
+        --m_part.depth;
+        if (!m_outer)
+            return;
+        ++m_part.count;
+        m_part.us += NowUs() - m_startUs;
     }
     Timer(Timer const&) = delete;
     Timer& operator=(Timer const&) = delete;
 private:
-    std::uint32_t& m_count;
-    std::uint64_t& m_us;
+    Part& m_part;
+    bool m_outer;
     std::uint64_t m_startUs;
 };
 
@@ -77,8 +63,7 @@ inline void TakeTileLock(std::unique_lock<std::mutex>& lock)
 {
     if (lock.try_lock())
         return;
-    Counts& counts = Mine();
-    Timer const timer(counts.tileWaits, counts.tileWaitUs);
+    Timer const timer(Mine().tileLock);
     lock.lock();
 }
 }
