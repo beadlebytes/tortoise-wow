@@ -1096,8 +1096,10 @@ std::atomic<int32> g_skipEmptyCells{0}; // MapUpdate.SkipEmptyCells
 
 void ReadCellSwitch(char const* name, std::atomic<int32>& value, int32 def, bool first)
 {
-    int32 const now = std::max(def < 0 ? def : 0, sConfig.GetIntDefault(name, def));
-    int32 const old = value.exchange(now, std::memory_order_relaxed);
+    // A key that is missing later on keeps its value: after a reload that could not read the file every key is missing.
+    int32 const old = value.load(std::memory_order_relaxed);
+    int32 const now = std::max(def < 0 ? def : 0, sConfig.GetIntDefault(name, first ? def : old));
+    value.store(now, std::memory_order_relaxed);
     if (first)
         sLog.outString("run switch %s: %d (re-read every 10 s)", name, now);
     else if (old != now)
@@ -2584,7 +2586,7 @@ void Map::DoUpdate(uint32 maxDiff)
 // (WorldObjectChangeAccumulator), create and destroy blocks skipped (Player::UpdateVisibilityOf); all maps. Map 0's
 // COREPROF window prints and clears them.
 //
-// Three more lines per interval split two sections and the player saves (all TEMPORARY, coordinator 2026-12-24):
+// Four more lines per interval split two sections and the player saves (all TEMPORARY, coordinator 2026-12-24):
 // "COREPROF cells parts map": the wall part adds up to the map line's `cells`: mark + busiest slot (its creatures, pets,
 //   game objects, dynamic objects and scan) + pool (starting the band threads and waiting beyond the busiest slot) +
 //   after + motion + synch. The thread part is the sum over all band slots, so it is more than the wall. Players and bots
@@ -2592,6 +2594,11 @@ void Map::DoUpdate(uint32 maxDiff)
 //   and warlock pets and other Pet objects; totems and other summons count as creatures. With MTCells off everything is
 //   `synch` and the kinds read 0. `pool` is what is left of the wait, so the sum alone can't show a badly timed kind:
 //   for that, compare busiest slot with `bands max=` on the "COREPROF cells map" line, which is timed separately.
+// "COREPROF cells walk map": the settings of the cell pass as they are when the line is written (leave out a window with a
+//   "run switch" line in it; skipEmpty is 0 when it can't work here); per step the longest single band, summed like busiest
+//   slot and mean slot, so the three compare. `scan` of the parts line in two: busy check = looking into a far cell for a
+//   reason to update it now; walk = all the rest (finding the marked cells, visiting those with nothing to update, the
+//   clock reads, the K-4 count). Walks wandering creatures started (a number, no time). Patrol members: see FarPatrols.
 // "COREPROF reloc parts map": the wall part adds up to the map line's `reloc`: prepare + busiest slot + pool + clear. The
 //   thread part splits the relocated units into players, pets and creatures, each with: own view (what the unit's
 //   cameras see: players, mostly), viewers (telling the players around it) and active (the map's active objects, players
@@ -2599,7 +2606,7 @@ void Map::DoUpdate(uint32 maxDiff)
 // "COREPROF player saves" (map 0's window, all maps): Player::SaveToDB on the calling thread: building the statements,
 //   the pet's save and queueing them, not the database workers. "0 saves" = nobody was saved in that window.
 // Cost: about 17 ns per clock read (measured 2026-12-24), once per updated cell that is not empty, once per non-empty
-// object list, three times per relocated unit and twice per save. With the interval at 0 none of it is timed.
+// object list, twice per far cell looked into, three times per relocated unit and twice per save. With the interval at 0 none of it is timed.
 extern std::atomic<uint64> g_objupdValuesSkipped;
 extern std::atomic<uint64> g_objupdValuesBuilt;
 extern std::atomic<uint64> g_visCreateSkipped;
@@ -2795,7 +2802,8 @@ static FarListed CountFarListed(Map& map)
 }
 
 // At the moment of the line: the creatures that follow an active leader of their patrol formation, and how many of them
-// are more than two cells from it. A member that no longer updates while its leader walks on shows here.
+// are more than two cells from it. A member that no longer updates while its leader walks on shows here, but so does one
+// that respawned alone and is catching up: compare with the setting off, a number above 0 alone proves nothing.
 struct FarPatrols
 {
     static constexpr float FAR_YARDS = 67.0f;
@@ -2826,7 +2834,7 @@ static void PrintCellAndRelocParts(Map& map, double usPerMs, double cellsMs, dou
         c.allSlots.count[K::GAMEOBJECTS] / passes, c.allSlots.count[K::DYNAMIC] / passes, double(c.motionUnits) / std::max<uint64>(c.passes + c.synchPasses, 1));
     double const slots = g_cellBandBusy[mapId].slots ? double(g_cellBandBusy[mapId].slots) : 1.0;
     sLog.out(LOG_PERFORMANCE, "COREPROF cells walk map %u: sharedBands= %d skipEmpty= %d activeReach= %d gameObjectReach= %d | wall ms per update: slowest single band %.2f, busiest slot %.2f, mean slot %.2f | scan of the busiest slot: walk %.2f, busy check %.2f | scan of all slots summed: walk %.2f, busy check %.2f | wander walks started per pass %.1f | patrol members now %u, over %.0f yd from their leader %u, farthest %.0f yd",
-        mapId, g_sharedBands.load(std::memory_order_relaxed), g_skipEmptyCells.load(std::memory_order_relaxed),
+        mapId, g_sharedBands.load(std::memory_order_relaxed), CellWalk::RowWordsReadable() ? g_skipEmptyCells.load(std::memory_order_relaxed) : 0,
         g_activeReach.load(std::memory_order_relaxed), g_activeGoReach.load(std::memory_order_relaxed),
         c.slowestBandNs / n, busiest / n, c.allSlots.Total() / slots / n, c.busiest.ns[K::SCAN] / n, c.busiest.ns[K::BUSY] / n,
         c.allSlots.ns[K::SCAN] / n, c.allSlots.ns[K::BUSY] / n,

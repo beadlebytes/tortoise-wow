@@ -283,10 +283,12 @@ MapUpdate.HeadlessGridActivationDistance = 0
 # 0 = the full grid activation distance, as for a player. A value below one cell (33.3)
 # counts as one cell. A creature in combat or controlled by a player always gets the full
 # distance, and so does anything a player is looking through (mind vision). Re-read every
-# 10 s (".reload config"; logs "run switch ..."). With many bots and MapUpdate.HeadlessGridActivationDistance
+# 10 s (".reload config"; logs "run switch ..."); a line taken out keeps its last value until a restart, here and for the
+# other "re-read" settings of the cell pass. With many bots and MapUpdate.HeadlessGridActivationDistance
 # set, the same value here (for example 100) stops the patrols from keeping most of a
 # continent updating for nobody. The members of a patrol in the database are active objects themselves, so each keeps
-# walking at any value; the "COREPROF cells walk" line counts members more than 67 yd from their leader.
+# walking at any value; the "COREPROF cells walk" line counts members more than 67 yd from their leader
+# (also one that respawned alone and is catching up: compare with the old value).
 MapUpdate.ActiveObjectGridActivationDistance = 0
 
 # MapUpdate.ActiveGameObjectGridActivationDistance
@@ -298,7 +300,8 @@ MapUpdate.ActiveGameObjectGridActivationDistance = -1
 # MapUpdate.SkipEmptyCells
 # 1 = the cell pass of a continent steps over stretches without a cell to update 64 cells at a time, instead of asking
 # for each of its 1,048,576 cells. Same cells, same order. 0 = off (default, as before). Re-read every 10 s
-# (".reload config"). The time is "walk" in the "COREPROF cells walk" line.
+# (".reload config"). The time is a part of "walk" in the "COREPROF cells walk" line: compare on with off. Needs
+# MapUpdate.Continents.MTCells.Threads 2 or more.
 MapUpdate.SkipEmptyCells = 0
 
 # MapUpdate.HeadlessCombatReach
@@ -382,7 +385,7 @@ MapUpdate.Continents.MTCells.Threads = 1
 MapUpdate.Continents.MTCells.SafeDistance = 600
 
 # MapUpdate.Continents.MTCells.SharedBands. The cells are updated in bands of rows, SafeDistance wide, the even bands first
-# and then the odd ones. 0: every thread has its fixed bands (default, as before). 1: a thread takes the next band of the
+# and then the odd ones. Needs Threads 2 or more. 0: every thread has its fixed bands (default, as before). 1: a thread takes the next band of the
 # step when it is done with one, so the work spreads evenly; two bands updated at once still have a whole band between
 # them. Re-read every 10 s (".reload config"; logs "run switch ..."). No step gets shorter than its slowest single band:
 # the "COREPROF cells walk" line has it next to the busiest and the mean thread.
@@ -2336,7 +2339,8 @@ SOAP.Port = 7878
 #          cells parts   - the map line's `cells`: creatures, pets, game objects, dynamic objects, scan, and overhead
 #          cells walk    - the settings of the cell pass, its slowest single band, the scan split into the walk over the
 #                          cells and the check of far cells, the walks wandering creatures started, and patrol members
-#                          more than 67 yd from their leader at the moment of the line (out of combat, both alive)
+#                          more than 67 yd from their leader at the moment of the line (out of combat, both alive). The settings are
+#                          those at that moment too: leave out a window with a "run switch" line in it
 #          reloc parts   - the map line's `reloc`: by relocated unit and by step. Then, for the whole window:
 #                          own view run / skipped: relocated players whose own view was refreshed / left to wait
 #                          (Visibility.HeadlessOwnViewDistance). A player whose camera is elsewhere is in neither.
