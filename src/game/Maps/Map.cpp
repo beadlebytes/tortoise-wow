@@ -68,6 +68,7 @@
 #include "PerfStats.h"
 #include "Config/Config.h"
 #include "FarCellPolicy.h"
+#include "CellWalk.h"
 #include <chrono>
 #include <unordered_map>
 #include <unordered_set>
@@ -1083,6 +1084,46 @@ float BotCreatureReachOf(Map const* map, Creature const* creature, Player const*
 }
 } // namespace
 
+namespace
+{
+// The cell pass's live settings, re-read every 10 s by the continents' own threads at the start of a pass (".reload
+// config" changes them). The reaches are used while the map's thread marks the cells, SharedBands by the map's thread
+// once per pass, SkipEmptyCells by each band slot (both answers visit the same cells in the same order).
+std::atomic<int32> g_activeReach{0};    // MapUpdate.ActiveObjectGridActivationDistance; 0 = the full reach
+std::atomic<int32> g_activeGoReach{-1}; // MapUpdate.ActiveGameObjectGridActivationDistance; -1 = as g_activeReach
+std::atomic<int32> g_sharedBands{0};    // MapUpdate.Continents.MTCells.SharedBands
+std::atomic<int32> g_skipEmptyCells{0}; // MapUpdate.SkipEmptyCells
+
+void ReadCellSwitch(char const* name, std::atomic<int32>& value, int32 def, bool first)
+{
+    int32 const now = std::max(def < 0 ? def : 0, sConfig.GetIntDefault(name, def));
+    int32 const old = value.exchange(now, std::memory_order_relaxed);
+    if (first)
+        sLog.outString("run switch %s: %d (re-read every 10 s)", name, now);
+    else if (old != now)
+        sLog.outString("run switch %s: %d -> %d", name, old, now);
+}
+
+void RefreshCellSwitches(uint32 now)
+{
+    static std::mutex lock;
+    static bool read = false; // T4: under the lock
+    static uint32 readAt = 0; // T4: under the lock
+    std::lock_guard<std::mutex> guard(lock); // once per cell pass of a continent
+    if (read && WorldTimer::getMSTimeDiff(readAt, now) < 10000)
+        return;
+    bool const first = !read;
+    read = true;
+    readAt = now;
+    ReadCellSwitch("MapUpdate.ActiveObjectGridActivationDistance", g_activeReach, 0, first);
+    ReadCellSwitch("MapUpdate.ActiveGameObjectGridActivationDistance", g_activeGoReach, -1, first);
+    ReadCellSwitch("MapUpdate.Continents.MTCells.SharedBands", g_sharedBands, 0, first);
+    ReadCellSwitch("MapUpdate.SkipEmptyCells", g_skipEmptyCells, 0, first);
+    if (first && !CellWalk::RowWordsReadable())
+        sLog.outError("MapUpdate.SkipEmptyCells has no effect: this build keeps its cell marks in another bit order");
+}
+}
+
 static float CellUpdateReach(Map const* map, WorldObject const* object, BotCreatureInfo* info = nullptr)
 {
     float const reach = object->GetGridActivationDistance();
@@ -1118,8 +1159,14 @@ static float CellUpdateReach(Map const* map, WorldObject const* object, BotCreat
             }
         }
 
-        // Read once: this runs for every active object on every cell update.
-        static uint32 const configuredActive = static_cast<uint32>(std::max(0, sConfig.GetIntDefault("MapUpdate.ActiveObjectGridActivationDistance", 0)));
+        int32 configuredActive = g_activeReach.load(std::memory_order_relaxed);
+        if (object->IsGameObject())
+        {
+            // It never moves and needs no more than its own surroundings: its own value, when one is set.
+            int32 const own = g_activeGoReach.load(std::memory_order_relaxed);
+            if (own >= 0)
+                configuredActive = own;
+        }
         if (!configuredActive)
             return reach;
 
@@ -1292,6 +1339,16 @@ std::string TakeVictimDiedTop(uint32 mapId)
         (unsigned long long)entryTop.second, (victimTop.first >> 32) ? "player" : "creature",
         uint32(victimTop.first & 0xFFFFFFFF), (unsigned long long)victimTop.second);
     return out;
+}
+
+// Walks that wandering creatures started (RandomMovementGenerator, the motion threads), per COREPROF window; printed
+// and cleared with the "COREPROF cells walk" line.
+std::atomic<uint64> g_wanderWalks[2];
+
+void NoteWanderWalk(uint32 mapId)
+{
+    if (mapId < 2)
+        g_wanderWalks[mapId].fetch_add(1, std::memory_order_relaxed);
 }
 
 void NoteContinentEvade(uint32 mapId) // Creature::Update: leash or unreachable target
@@ -1510,9 +1567,10 @@ struct CellThreadPhaseScope
 // Nanoseconds, because a batch often takes less than 1 us and rounding each one down would lose time.
 struct CellKindTimes
 {
-    enum Kind : uint8 { CREATURES, PETS, GAMEOBJECTS, DYNAMIC, SCAN, KINDS }; // SCAN: grid walk, far-cell check, K-4 count
+    enum Kind : uint8 { CREATURES, PETS, GAMEOBJECTS, DYNAMIC, SCAN, BUSY, KINDS }; // SCAN: grid walk, K-4 count; BUSY: far-cell check
     uint64 ns[KINDS] = {};
     uint64 count[SCAN] = {};
+    uint64 slowestBandNs = 0; // the longest this slot spent in one band of one step; Add leaves it out
 
     uint64 Total() const
     {
@@ -1616,6 +1674,10 @@ private:
 // Where the band slot about to run puts its times; null = not timed. Consumed by the callback, as t_countCellObjects is.
 thread_local CellKindTimes* t_cellKindOut = nullptr;
 
+// The band slot about to run takes its bands from this counter, shared by the slots of one step; null = every slot has
+// its fixed bands. Handed over and consumed as t_cellKindOut is.
+thread_local std::atomic<uint32>* t_cellBandNext = nullptr;
+
 bool DeferPoolsEnabled()
 {
     static bool const enabled = sConfig.GetBoolDefault("MapUpdate.Continents.MTCells.DeferPools", false);
@@ -1705,9 +1767,12 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
     t_countCellObjects = false;
     CellKindTimes* const kindOut = t_cellKindOut;
     t_cellKindOut = nullptr;
+    std::atomic<uint32>* const bandNext = t_cellBandNext;
+    t_cellBandNext = nullptr;
     TimedObjectUpdater timedUpdater(now);
     if (kindOut)
         timedUpdater.last = std::chrono::steady_clock::now();
+    auto bandStart = timedUpdater.last;
     TypeContainerVisitor<TimedObjectUpdater, GridTypeMapContainer  > timed_grid_update(timedUpdater);
     TypeContainerVisitor<TimedObjectUpdater, WorldTypeMapContainer > timed_world_update(timedUpdater);
     // K-6: read-only during the bands, except lastMs (each cell is visited by one slot per pass).
@@ -1715,19 +1780,22 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
     uint64 farCells = 0, farTurn = 0, farForced = 0, farClamped = 0;
     uint64 combatCells = 0, combatTurn = 0, combatForced = 0, combatPaced = 0; // K-8
 
-    int safeDistCells = sWorld.getConfig(CONFIG_UINT32_MTCELLS_SAFEDISTANCE) / SIZE_OF_GRID_CELL + 1;
-    totalThreads *= 2;
-    threadId = 2 * threadId + step;
-    for (int y = 0; y < TOTAL_NUMBER_OF_CELLS_PER_MAP; ++y)
+    // Nobody marks a cell while the bands run, so a row's marked cells can be listed first.
+    bool const skipEmpty = g_skipEmptyCells.load(std::memory_order_relaxed) && CellWalk::RowWordsReadable();
+    uint16 rowCells[TOTAL_NUMBER_OF_CELLS_PER_MAP];
+    uint32 const safeDistCells = static_cast<uint32>(sWorld.getConfig(CONFIG_UINT32_MTCELLS_SAFEDISTANCE) / SIZE_OF_GRID_CELL + 1);
+    CellWalk::BandRows rows(TOTAL_NUMBER_OF_CELLS_PER_MAP, safeDistCells, threadId, totalThreads, step, bandNext);
+    while (rows.Next())
     {
-        // Skip grids not for this thread
-        if ((y / safeDistCells) % totalThreads != threadId)
-            continue;
-        for (int x = 0; x < TOTAL_NUMBER_OF_CELLS_PER_MAP; ++x)
+        if (kindOut && rows.FirstOfBand())
+            timedUpdater.times.slowestBandNs = std::max(timedUpdater.times.slowestBandNs, NsSince(bandStart));
+        uint32 const y = rows.Row();
+        uint32 const rowCount = skipEmpty ? CellWalk::MarkedInRow<TOTAL_NUMBER_OF_CELLS_PER_MAP>(marked_cells, y, rowCells) :
+            CellWalk::MarkedInRowByCell<TOTAL_NUMBER_OF_CELLS_PER_MAP>(marked_cells, y, rowCells);
+        for (uint32 i = 0; i < rowCount; ++i)
         {
-            uint32 cellId = (y * TOTAL_NUMBER_OF_CELLS_PER_MAP) + x;
-            if (!isCellMarked(cellId))
-                continue;
+            uint32 const x = rowCells[i];
+            uint32 const cellId = (y * TOTAL_NUMBER_OF_CELLS_PER_MAP) + x;
             CellPair pair(x, y);
             Cell cell(pair);
             cell.SetNoCreate();
@@ -1747,6 +1815,8 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
                         ++(combatCell ? combatTurn : farTurn);
                     else
                     {
+                        if (kindOut)
+                            timedUpdater.times.ns[CellKindTimes::SCAN] += NsSince(timedUpdater.last);
                         FarCellBusyCheck check;
                         check.botFights = m > 1 ? &farState->botFights : nullptr;
                         TypeContainerVisitor<FarCellBusyCheck, GridTypeMapContainer  > grid_check(check);
@@ -1754,6 +1824,8 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
                         Visit(cell, grid_check);
                         if (!check.busy)
                             Visit(cell, world_check);
+                        if (kindOut)
+                            timedUpdater.times.ns[CellKindTimes::BUSY] += NsSince(timedUpdater.last);
                         if (check.busy)
                             ++(combatCell ? combatForced : farForced);
                         else if (check.headlessFight && m < e && (cellId + farState->pass) % m == 0)
@@ -1812,6 +1884,7 @@ inline void Map::UpdateActiveCellsCallback(uint32 diff, uint32 now, uint32 threa
     }
     if (kindOut)
     {
+        timedUpdater.times.slowestBandNs = std::max(timedUpdater.times.slowestBandNs, NsSince(bandStart));
         timedUpdater.times.ns[CellKindTimes::SCAN] += NsSince(timedUpdater.last);
         *kindOut = timedUpdater.times;
     }
@@ -1848,6 +1921,7 @@ struct CellParts
     uint64 passes = 0;
     uint64 synchPasses = 0;
     uint64 motionUnits = 0;
+    uint64 slowestBandNs = 0; // per step the longest single band of any slot, summed: shared bands can't get a step below it
     CellKindTimes allSlots;
     CellKindTimes busiest;
 };
@@ -2190,15 +2264,22 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
     std::vector<CellKindTimes> kindTimes;
     if (bandProf)
         g_cellParts[GetId()].markNs += NsSince(partLast);
+    // Shared bands: a slot takes the step's next band when it is done with one. One answer for the whole pass: fixed and
+    // shared slots in one step would visit cells twice.
+    std::atomic<uint32> bandCounter{0};
+    std::atomic<uint32>* const bandNext = g_sharedBands.load(std::memory_order_relaxed) ? &bandCounter : nullptr;
     for (int step = 0; step < 2; step++)
     {
+        bandCounter.store(0, std::memory_order_relaxed); // no slot runs here; the pool's hand-over orders it
         if (!bandProf)
         {
             for (int i = 0; i < nthreads; ++i)
-                m_cellThreads << [this, diff, now, i, nthreads, step](){
+                m_cellThreads << [this, diff, now, i, nthreads, step, bandNext](){
+                    t_cellBandNext = bandNext;
                     UpdateActiveCellsCallback(diff, now, i, nthreads+1, step);
                 };
             std::future<void> job = m_cellThreads->processWorkload();
+            t_cellBandNext = bandNext;
             UpdateActiveCellsCallback(diff, now, nthreads, nthreads+1, step);
             if (job.valid())
                 job.wait();
@@ -2211,10 +2292,11 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
         kindTimes.assign(nthreads + 1, CellKindTimes());
         CellKindTimes* const kinds = kindTimes.data();
         for (int i = 0; i < nthreads; ++i)
-            m_cellThreads << [this, diff, now, i, nthreads, step, busy, kinds, srcProf](){
+            m_cellThreads << [this, diff, now, i, nthreads, step, busy, kinds, srcProf, bandNext](){
                 auto const start = std::chrono::steady_clock::now();
                 t_countCellObjects = srcProf != nullptr;
                 t_cellKindOut = &kinds[i];
+                t_cellBandNext = bandNext;
                 UpdateActiveCellsCallback(diff, now, i, nthreads+1, step);
                 busy[i] = uint32(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
                 FlushCellObjects(srcProf);
@@ -2223,6 +2305,7 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
         auto const start = std::chrono::steady_clock::now();
         t_countCellObjects = srcProf != nullptr;
         t_cellKindOut = &kinds[nthreads];
+        t_cellBandNext = bandNext;
         UpdateActiveCellsCallback(diff, now, nthreads, nthreads+1, step);
         busy[nthreads] = uint32(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
         FlushCellObjects(srcProf);
@@ -2231,13 +2314,16 @@ inline void Map::UpdateActiveCellsAsynch(uint32 now, uint32 diff)
 
         CellParts& parts = g_cellParts[GetId()];
         CellKindTimes const* busiest = &kindTimes.front();
+        uint64 slowestBandNs = 0;
         for (CellKindTimes const& slot : kindTimes)
         {
+            slowestBandNs = std::max(slowestBandNs, slot.slowestBandNs);
             parts.allSlots.Add(slot);
             if (slot.Total() > busiest->Total())
                 busiest = &slot;
         }
         parts.busiest.Add(*busiest);
+        parts.slowestBandNs += slowestBandNs;
         parts.bandsNs += NsSince(partLast);
 
         if (srcProf)
@@ -2347,6 +2433,8 @@ inline void Map::UpdateCells(uint32 map_diff)
     if (diff < sWorld.getConfig(CONFIG_UINT32_MAPUPDATE_UPDATE_CELLS_DIFF))
         return;
     _lastCellsUpdate = now;
+    if (IsContinent())
+        RefreshCellSwitches(now);
 
     /// update active cells around players and active objects
     if (IsContinent() && m_cellThreads->status() == ThreadPool::Status::READY)
@@ -2706,9 +2794,19 @@ static FarListed CountFarListed(Map& map)
     return result;
 }
 
-// The "cells parts" and "reloc parts" lines of one continent's window, then clears them. usPerMs = updates x 1000, as in
+// At the moment of the line: the creatures that follow an active leader of their patrol formation, and how many of them
+// are more than two cells from it. A member that no longer updates while its leader walks on shows here.
+struct FarPatrols
+{
+    static constexpr float FAR_YARDS = 67.0f;
+    uint32 members = 0;
+    uint32 farMembers = 0;
+    float maxDist = 0.0f;
+};
+
+// The "cells parts", "cells walk" and "reloc parts" lines of one continent's window, then clears them. usPerMs = updates x 1000, as in
 // the map line, so every ms here is per map update too.
-static void PrintCellAndRelocParts(Map& map, double usPerMs, double cellsMs, double relocMs)
+static void PrintCellAndRelocParts(Map& map, double usPerMs, double cellsMs, double relocMs, FarPatrols const& patrols)
 {
     uint32 const mapId = map.GetId();
     double const n = usPerMs * 1000.0; // ns
@@ -2720,12 +2818,20 @@ static void PrintCellAndRelocParts(Map& map, double usPerMs, double cellsMs, dou
     sLog.out(LOG_PERFORMANCE, "COREPROF cells parts map %u: %llu passes (+ %llu synch) | wall ms per update: mark %.2f, busiest slot %.2f (creatures %.2f, pets %.2f, game objects %.2f, dynamic %.2f, scan %.2f), pool %.2f, after %.2f, motion %.2f, synch %.2f = %.2f of cells %.2f | thread ms per update, all slots summed: creatures %.2f, pets %.2f, game objects %.2f, dynamic %.2f, scan %.2f = %.2f | updated per pass: creatures %.0f, pets %.0f, game objects %.0f, dynamic %.0f, motion %.0f; players 0 (they are in players and players2)",
         mapId, (unsigned long long)c.passes, (unsigned long long)c.synchPasses, c.markNs / n, busiest / n,
         c.busiest.ns[K::CREATURES] / n, c.busiest.ns[K::PETS] / n, c.busiest.ns[K::GAMEOBJECTS] / n,
-        c.busiest.ns[K::DYNAMIC] / n, c.busiest.ns[K::SCAN] / n, pool / n, c.afterNs / n, c.motionNs / n, c.synchNs / n,
+        c.busiest.ns[K::DYNAMIC] / n, (c.busiest.ns[K::SCAN] + c.busiest.ns[K::BUSY]) / n, pool / n, c.afterNs / n, c.motionNs / n, c.synchNs / n,
         (c.markNs + busiest + pool + c.afterNs + c.motionNs + c.synchNs) / n, cellsMs,
         c.allSlots.ns[K::CREATURES] / n, c.allSlots.ns[K::PETS] / n, c.allSlots.ns[K::GAMEOBJECTS] / n,
-        c.allSlots.ns[K::DYNAMIC] / n, c.allSlots.ns[K::SCAN] / n, c.allSlots.Total() / n,
+        c.allSlots.ns[K::DYNAMIC] / n, (c.allSlots.ns[K::SCAN] + c.allSlots.ns[K::BUSY]) / n, c.allSlots.Total() / n,
         c.allSlots.count[K::CREATURES] / passes, c.allSlots.count[K::PETS] / passes,
         c.allSlots.count[K::GAMEOBJECTS] / passes, c.allSlots.count[K::DYNAMIC] / passes, double(c.motionUnits) / std::max<uint64>(c.passes + c.synchPasses, 1));
+    double const slots = g_cellBandBusy[mapId].slots ? double(g_cellBandBusy[mapId].slots) : 1.0;
+    sLog.out(LOG_PERFORMANCE, "COREPROF cells walk map %u: sharedBands= %d skipEmpty= %d activeReach= %d gameObjectReach= %d | wall ms per update: slowest single band %.2f, busiest slot %.2f, mean slot %.2f | scan of the busiest slot: walk %.2f, busy check %.2f | scan of all slots summed: walk %.2f, busy check %.2f | wander walks started per pass %.1f | patrol members now %u, over %.0f yd from their leader %u, farthest %.0f yd",
+        mapId, g_sharedBands.load(std::memory_order_relaxed), g_skipEmptyCells.load(std::memory_order_relaxed),
+        g_activeReach.load(std::memory_order_relaxed), g_activeGoReach.load(std::memory_order_relaxed),
+        c.slowestBandNs / n, busiest / n, c.allSlots.Total() / slots / n, c.busiest.ns[K::SCAN] / n, c.busiest.ns[K::BUSY] / n,
+        c.allSlots.ns[K::SCAN] / n, c.allSlots.ns[K::BUSY] / n,
+        double(g_wanderWalks[mapId].exchange(0, std::memory_order_relaxed)) / std::max<uint64>(c.passes + c.synchPasses, 1),
+        patrols.members, FarPatrols::FAR_YARDS, patrols.farMembers, patrols.maxDist);
     c = CellParts();
 
     RelocParts& r = g_relocParts[mapId];
@@ -2946,8 +3052,28 @@ void Map::Update(uint32 t_diff)
                     GetId(), band.maxUs * scale / n, meanUs / n, meanUs > 0.0 ? double(band.maxUs) * scale / meanUs : 0.0, band.slots,
                     (unsigned long long)band.steps, sWorld.getConfig(CONFIG_UINT32_MTCELLS_SAFEDISTANCE) / uint32(SIZE_OF_GRID_CELL) + 1);
             }
+            FarPatrols patrols;
+            for (WorldObject* obj : m_activeNonPlayers)
+            {
+                // By leader, through its group's list: a member that joined from a script need not be active itself.
+                Creature const* const leader = obj->IsCreature() && obj->IsInWorld() ? static_cast<Creature const*>(obj) : nullptr;
+                CreatureGroup const* const group = leader ? leader->GetCreatureGroup() : nullptr;
+                if (!group || group->GetLeaderGuid() != leader->GetObjectGuid() || !leader->IsAlive() || leader->IsInCombat())
+                    continue;
+                for (auto const& entry : group->GetMembers())
+                {
+                    Creature* const member = entry.first != leader->GetObjectGuid() ? GetCreature(entry.first) : nullptr;
+                    if (!member || !member->IsAlive() || member->IsInCombat() ||
+                        member->GetMotionMaster()->GetCurrentMovementGeneratorType() != PATROL_MOTION_TYPE)
+                        continue;
+                    float const dist = member->GetDistance2d(leader, SizeFactor::None);
+                    ++patrols.members;
+                    patrols.farMembers += dist > FarPatrols::FAR_YARDS ? 1 : 0;
+                    patrols.maxDist = std::max(patrols.maxDist, dist);
+                }
+            }
+            PrintCellAndRelocParts(*this, n, prof.us[MapProfile::CELLS] / n, prof.us[MapProfile::RELOC] / n, patrols);
             band = CellBandBusy();
-            PrintCellAndRelocParts(*this, n, prof.us[MapProfile::CELLS] / n, prof.us[MapProfile::RELOC] / n);
             // K-4: per sampled pass, each kind: objects of that kind | cells it marks / cells only it marks.
             CellSourceProfile& src = g_cellSource[GetId()];
             if (src.passes)

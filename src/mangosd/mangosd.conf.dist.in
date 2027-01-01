@@ -282,11 +282,24 @@ MapUpdate.HeadlessGridActivationDistance = 0
 # formations) inside which creatures and objects of a continent are kept updated.
 # 0 = the full grid activation distance, as for a player. A value below one cell (33.3)
 # counts as one cell. A creature in combat or controlled by a player always gets the full
-# distance, and so does anything a player is looking through (mind vision). Read once at
-# startup: ".reload config" does not change it. With many bots and MapUpdate.HeadlessGridActivationDistance
+# distance, and so does anything a player is looking through (mind vision). Re-read every
+# 10 s (".reload config"; logs "run switch ..."). With many bots and MapUpdate.HeadlessGridActivationDistance
 # set, the same value here (for example 100) stops the patrols from keeping most of a
-# continent updating for nobody.
+# continent updating for nobody. The members of a patrol in the database are active objects themselves, so each keeps
+# walking at any value; the "COREPROF cells walk" line counts members more than 67 yd from their leader.
 MapUpdate.ActiveObjectGridActivationDistance = 0
+
+# MapUpdate.ActiveGameObjectGridActivationDistance
+# The same for active game objects (doors, large objects) alone: they never move and keep the cells around them updated
+# all the time. -1 = the value of MapUpdate.ActiveObjectGridActivationDistance (default, as before), 0 = the full grid
+# activation distance; a value below one cell (33.3) counts as one cell. Re-read every 10 s (".reload config").
+MapUpdate.ActiveGameObjectGridActivationDistance = -1
+
+# MapUpdate.SkipEmptyCells
+# 1 = the cell pass of a continent steps over stretches without a cell to update 64 cells at a time, instead of asking
+# for each of its 1,048,576 cells. Same cells, same order. 0 = off (default, as before). Re-read every 10 s
+# (".reload config"). The time is "walk" in the "COREPROF cells walk" line.
+MapUpdate.SkipEmptyCells = 0
 
 # MapUpdate.HeadlessCombatReach
 # Yards around a headless player (a bot) in combat on a continent inside which creatures and objects
@@ -367,6 +380,14 @@ MapUpdate.Continents.MTCells.Threads = 1
 # 2 cells wont be updated at the same time if they are at an inferior distance from each other. (Thread race issues)
 
 MapUpdate.Continents.MTCells.SafeDistance = 600
+
+# MapUpdate.Continents.MTCells.SharedBands. The cells are updated in bands of rows, SafeDistance wide, the even bands first
+# and then the odd ones. 0: every thread has its fixed bands (default, as before). 1: a thread takes the next band of the
+# step when it is done with one, so the work spreads evenly; two bands updated at once still have a whole band between
+# them. Re-read every 10 s (".reload config"; logs "run switch ..."). No step gets shorter than its slowest single band:
+# the "COREPROF cells walk" line has it next to the busiest and the mean thread.
+
+MapUpdate.Continents.MTCells.SharedBands = 0
 
 # MapUpdate.Continents.MTCells.DeferPools. 1: a pool change from a cell thread (a pooled creature or gameobject
 # respawns or despawns) is queued and run on the map's thread after the cell phase, since it spawns and despawns
@@ -2311,8 +2332,11 @@ SOAP.Port = 7878
 #
 #    Diag.CoreProfile.IntervalSec
 #        > 0 writes the COREPROF lines to perf.log every this many seconds: where each continent's update time goes
-#        ("COREPROF map"), and its details. The two "parts" lines and the saves line (temporary) split it further:
+#        ("COREPROF map"), and its details. The two "parts" lines, the walk line and the saves line (temporary) split it further:
 #          cells parts   - the map line's `cells`: creatures, pets, game objects, dynamic objects, scan, and overhead
+#          cells walk    - the settings of the cell pass, its slowest single band, the scan split into the walk over the
+#                          cells and the check of far cells, the walks wandering creatures started, and patrol members
+#                          more than 67 yd from their leader at the moment of the line (out of combat, both alive)
 #          reloc parts   - the map line's `reloc`: by relocated unit and by step. Then, for the whole window:
 #                          own view run / skipped: relocated players whose own view was refreshed / left to wait
 #                          (Visibility.HeadlessOwnViewDistance). A player whose camera is elsewhere is in neither.

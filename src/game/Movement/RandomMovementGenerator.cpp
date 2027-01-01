@@ -24,6 +24,8 @@
 #include "MoveSplineInit.h"
 #include "MoveSpline.h"
 
+void NoteWanderWalk(uint32 mapId); // the "COREPROF cells walk" line, Map.cpp
+
 void RandomMovementGenerator::_setRandomLocation(Creature &creature)
 {
     // Don't move if invalid coordinates have been set somehow.
@@ -44,6 +46,7 @@ void RandomMovementGenerator::_setRandomLocation(Creature &creature)
         init.MovebyPath(path);
         init.SetFirstPointId(1);
         init.Launch();
+        NoteWanderWalk(creature.GetMapId());
         i_nextMoveTime.Reset(0);
         return;
     }
@@ -57,6 +60,7 @@ void RandomMovementGenerator::_setRandomLocation(Creature &creature)
     init.MoveTo(destX, destY, destZ, MOVE_PATHFINDING | MOVE_EXCLUDE_STEEP_SLOPES);
     init.SetWalk(true);
     init.Launch();
+    NoteWanderWalk(creature.GetMapId());
 
     i_nextMoveTime.Reset(10 * IN_MILLISECONDS);
 }
