@@ -283,8 +283,8 @@ MapUpdate.HeadlessGridActivationDistance = 0
 # 0 = the full grid activation distance, as for a player. A value below one cell (33.3)
 # counts as one cell. A creature in combat or controlled by a player always gets the full
 # distance, and so does anything a player is looking through (mind vision). Re-read every
-# 10 s (".reload config"; logs "run switch ..."); a line taken out keeps its last value until a restart, here and for the
-# other "re-read" settings of the cell pass. With many bots and MapUpdate.HeadlessGridActivationDistance
+# 10 s (".reload config"; logs "run switch ..."); a line taken out keeps its last value until a restart, here and for
+# ActiveGameObjectGridActivationDistance, SkipEmptyCells and MTCells.SharedBands. With many bots and MapUpdate.HeadlessGridActivationDistance
 # set, the same value here (for example 100) stops the patrols from keeping most of a
 # continent updating for nobody. The members of a patrol in the database are active objects themselves, so each keeps
 # walking at any value; the "COREPROF cells walk" line counts members more than 67 yd from their leader
