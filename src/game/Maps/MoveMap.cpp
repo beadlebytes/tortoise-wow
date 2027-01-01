@@ -22,6 +22,7 @@
 #include "MoveMap.h"
 #include "MoveMapSharedDefines.h"
 #include "NavMeshGate.h"
+#include "ThreadWaits.h"
 #include "Detour/Include/DetourNode.h"
 #include <chrono>
 #include <mutex>
@@ -138,11 +139,14 @@ bool MMapManager::loadMap(uint32 mapId, int32 x, int32 y)
 
     // check if we already have this tile loaded
     uint32 packedGridPos = packTileID(x, y);
-    std::unique_lock<std::mutex> wlock(mmap->tilesLoading_lock);
+    std::unique_lock<std::mutex> wlock(mmap->tilesLoading_lock, std::defer_lock);
+    ThreadWaits::TakeTileLock(wlock);
     if (mmap->mmapLoadedTiles.find(packedGridPos) != mmap->mmapLoadedTiles.end())
         return false;
 
     // load this tile :: mmaps/MMMXXYY.mmtile
+    ThreadWaits::Counts& waits = ThreadWaits::Mine();
+    ThreadWaits::Timer const loadTimer(waits.tileLoads, waits.tileLoadUs);
     uint32 pathLen = sWorld.GetDataPath().length() + strlen("mmaps/%03i%02i%02i.mmtile") + 1;
     char *fileName = new char[pathLen];
     snprintf(fileName, pathLen, (sWorld.GetDataPath() + "mmaps/%03i%02i%02i.mmtile").c_str(), mapId, y, x);
@@ -325,7 +329,8 @@ bool MMapManager::isTileLoaded(uint32 mapId, int32 x, int32 y)
     MMapData* const mmap = itr->second;
     rlock.unlock();
 
-    std::lock_guard<std::mutex> guard(mmap->tilesLoading_lock);
+    std::unique_lock<std::mutex> guard(mmap->tilesLoading_lock, std::defer_lock);
+    ThreadWaits::TakeTileLock(guard);
     return mmap->mmapLoadedTiles.find(packTileID(x, y)) != mmap->mmapLoadedTiles.end();
 }
 
