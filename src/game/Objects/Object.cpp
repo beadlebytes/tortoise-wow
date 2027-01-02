@@ -58,7 +58,6 @@
 #include "SpellClassMask.h"
 
 #include "packet_builder.h"
-#include "Movement/AppearInAir.h"
 #include "MovementBroadcaster.h"
 #include "PlayerBroadcaster.h"
 #ifdef ENABLE_ELUNA
@@ -422,14 +421,10 @@ void Object::DestroyForPlayer(Player *target) const
 
 extern std::atomic<uint32> g_headlessAppearAheadMs; // World.cpp, Visibility.HeadlessAppearAheadMs
 
-namespace Movement
-{
-    extern float computeFallElevation(float time, bool safeFall, float initialSpeed);
-}
-
 namespace
 {
 constexpr uint32 APPEAR_AHEAD_AS_BEFORE = 1000;
+constexpr float FALL_GRAVITY = 19.29110527f; // as Movement::gravity (spline/util.cpp)
 
 // Visibility.HeadlessAppearAheadMs below 1000, for a player without a client: what the message that makes it appear
 // says about its movement. The client sets this player's clock by the stamp, so a stamp ahead of the messages that
@@ -448,26 +443,12 @@ bool StampHeadlessAppearance(Unit const& unit, MovementInfo& m)
     uint32 const now = WorldTimer::getMSTime();
     m.stime = now + ahead;
     m.ChangePosition(unit.GetPositionX(), unit.GetPositionY(), unit.GetPositionZ(), unit.GetOrientation());
-    if (!m.HasMovementFlag(MOVEFLAG_JUMPING) || m.HasMovementFlag(MOVEFLAG_ONTRANSPORT))
-        return true;
 
-    // In the air the bot module keeps a bot above the top of its arc until it lands. With that place and fall time 0
-    // the client starts a whole new jump up there.
-    uint32 airMs = 0;
-    if (AppearInAir::SinceTakeOff(m.jump.startClientTime, now, airMs))
-    {
-        float const t = airMs / 1000.f;
-        float const x = m.jump.start.x + m.jump.cosAngle * m.jump.xyspeed * t;
-        float const y = m.jump.start.y + m.jump.sinAngle * m.jump.xyspeed * t;
-        float const z = m.jump.start.z - Movement::computeFallElevation(t, m.HasMovementFlag(MOVEFLAG_SAFE_FALL), m.jump.zspeed);
-        if (MaNGOS::IsValidMapCoord(x, y, z))
-        {
-            m.ChangePosition(x, y, z, unit.GetOrientation());
-            m.fallTime = airMs;
-            return true;
-        }
-    }
-    m.fallTime = AppearInAir::TopMs(m.jump.zspeed); // take-off not known: at the top, from here it only falls
+    // In the air the bot module keeps a bot above the top of its arc until it lands, with fall time 0: the client would
+    // start a whole new jump up there. With the time from a take-off to the top it only falls, until the landing
+    // message. Its true place on the arc is not known here: jump.start isn't filled for bots, and has other readers.
+    if (m.HasMovementFlag(MOVEFLAG_JUMPING) && m.jump.zspeed < 0.f) // negative is up
+        m.fallTime = uint32(-m.jump.zspeed / FALL_GRAVITY * IN_MILLISECONDS);
     return true;
 }
 } // namespace
