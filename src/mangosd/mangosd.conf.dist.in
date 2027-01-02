@@ -1838,8 +1838,8 @@ Visibility.HeadlessOwnViewDistance = 0
 # The time stamp of a player without a client (a bot) in the message that makes it appear on a player's screen:
 # milliseconds ahead of the present, 0 to 1000. The game client sets that bot's clock by it. Ahead, the bot's next jumps
 # reach the client late: they start in the middle of the arc and without the jump pose.
-# Below 1000 a bot also always gets its present place, and one that appears in the middle of a jump falls from there
-# instead of starting a new jump in the air.
+# Below 1000 a bot also always gets its present place, and one that appears in the middle of a running jump falls
+# from there instead of starting a new jump in the air.
 # Players with a client and creatures are not touched. ".reload config" applies it to bots that come into view from then on.
 # To try: 0. If bots then look jerky right after they appear, 50 to 100.
 # Default: 1000 (as before, nothing changes)

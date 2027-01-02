@@ -444,10 +444,11 @@ bool StampHeadlessAppearance(Unit const& unit, MovementInfo& m)
     m.stime = now + ahead;
     m.ChangePosition(unit.GetPositionX(), unit.GetPositionY(), unit.GetPositionZ(), unit.GetOrientation());
 
-    // In the air the bot module keeps a bot above the top of its arc until it lands, with fall time 0: the client would
-    // start a whole new jump up there. With the time from a take-off to the top it only falls, until the landing
-    // message. Its true place on the arc is not known here: jump.start isn't filled for bots, and has other readers.
-    if (m.HasMovementFlag(MOVEFLAG_JUMPING) && m.jump.zspeed < 0.f) // negative is up
+    // In a jump that goes somewhere the bot module keeps a bot above the top of its arc until it lands, with fall time 0:
+    // the client would start a whole new jump up there. With the time from a take-off to the top it only falls, until the
+    // landing message. Its true place on the arc is not known here: jump.start isn't filled for bots, and has other readers.
+    // A hop on the spot (no speed sideways) leaves it on the floor: there fall time 0 is right, the client shows the hop.
+    if (m.HasMovementFlag(MOVEFLAG_JUMPING) && m.jump.zspeed < 0.f && m.jump.xyspeed > 0.f) // negative is up
         m.fallTime = uint32(-m.jump.zspeed / FALL_GRAVITY * IN_MILLISECONDS);
     return true;
 }
