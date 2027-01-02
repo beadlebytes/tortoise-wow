@@ -174,6 +174,10 @@ std::atomic<bool> g_instanceHeadlessSessionsUnlimited{false};
 // threads). A plain global, so World.h stays unchanged.
 std::atomic<bool> g_gmFollowAnyPlayer{false};
 
+// Visibility.HeadlessAppearAheadMs (LoadConfigSettings; read by Object::BuildMovementUpdate on the map and
+// object-update threads).
+std::atomic<uint32> g_headlessAppearAheadMs{1000};
+
 /// World constructor
 World::World():
     m_playerLimit(0),
@@ -696,6 +700,10 @@ void World::LoadConfigSettingsCommonPart(bool reload)
     m_relocation_lower_limit_sq = pow(sConfig.GetFloatDefault("Visibility.RelocationLowerLimit", 10), 2);
     m_skipRepeatActiveCheck = sConfig.GetBoolDefault("Visibility.SkipRepeatActiveCheck", false);
     m_headlessOwnViewDistance = std::max(sConfig.GetFloatDefault("Visibility.HeadlessOwnViewDistance", 0.f), 0.f);
+
+    uint32 const appearAheadMs = uint32(std::max(0, std::min(1000, sConfig.GetIntDefault("Visibility.HeadlessAppearAheadMs", 1000))));
+    g_headlessAppearAheadMs.store(appearAheadMs, std::memory_order_relaxed);
+    sLog.outString("Visibility.HeadlessAppearAheadMs = %u%s", appearAheadMs, appearAheadMs == 1000 ? " (as before)" : "");
 
     m_VisibleUnitGreyDistance = sConfig.GetFloatDefault("Visibility.Distance.Grey.Unit", 1);
     if (m_VisibleUnitGreyDistance > MAX_VISIBILITY_DISTANCE)

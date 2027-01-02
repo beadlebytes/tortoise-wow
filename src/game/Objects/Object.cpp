@@ -58,6 +58,7 @@
 #include "SpellClassMask.h"
 
 #include "packet_builder.h"
+#include "Movement/AppearInAir.h"
 #include "MovementBroadcaster.h"
 #include "PlayerBroadcaster.h"
 #ifdef ENABLE_ELUNA
@@ -419,6 +420,58 @@ void Object::DestroyForPlayer(Player *target) const
     target->GetSession()->SendPacket(&data);
 }
 
+extern std::atomic<uint32> g_headlessAppearAheadMs; // World.cpp, Visibility.HeadlessAppearAheadMs
+
+namespace Movement
+{
+    extern float computeFallElevation(float time, bool safeFall, float initialSpeed);
+}
+
+namespace
+{
+constexpr uint32 APPEAR_AHEAD_AS_BEFORE = 1000;
+
+// Visibility.HeadlessAppearAheadMs below 1000, for a player without a client: what the message that makes it appear
+// says about its movement. The client sets this player's clock by the stamp, so a stamp ahead of the messages that
+// follow makes it play all of them late. Also for a bot with a client time (from a knockback until its next
+// heartbeat), which would send the stamp of its last move. False: not such a player, or the setting is as before.
+bool StampHeadlessAppearance(Unit const& unit, MovementInfo& m)
+{
+    uint32 const ahead = g_headlessAppearAheadMs.load(std::memory_order_relaxed);
+    if (ahead >= APPEAR_AHEAD_AS_BEFORE)
+        return false;
+    Player const* player = unit.ToPlayer();
+    WorldSession const* session = player ? player->GetSession() : nullptr;
+    if (!session || !session->IsHeadless())
+        return false;
+
+    uint32 const now = WorldTimer::getMSTime();
+    m.stime = now + ahead;
+    m.ChangePosition(unit.GetPositionX(), unit.GetPositionY(), unit.GetPositionZ(), unit.GetOrientation());
+    if (!m.HasMovementFlag(MOVEFLAG_JUMPING) || m.HasMovementFlag(MOVEFLAG_ONTRANSPORT))
+        return true;
+
+    // In the air the bot module keeps a bot above the top of its arc until it lands. With that place and fall time 0
+    // the client starts a whole new jump up there.
+    uint32 airMs = 0;
+    if (AppearInAir::SinceTakeOff(m.jump.startClientTime, now, airMs))
+    {
+        float const t = airMs / 1000.f;
+        float const x = m.jump.start.x + m.jump.cosAngle * m.jump.xyspeed * t;
+        float const y = m.jump.start.y + m.jump.sinAngle * m.jump.xyspeed * t;
+        float const z = m.jump.start.z - Movement::computeFallElevation(t, m.HasMovementFlag(MOVEFLAG_SAFE_FALL), m.jump.zspeed);
+        if (MaNGOS::IsValidMapCoord(x, y, z))
+        {
+            m.ChangePosition(x, y, z, unit.GetOrientation());
+            m.fallTime = airMs;
+            return true;
+        }
+    }
+    m.fallTime = AppearInAir::TopMs(m.jump.zspeed); // take-off not known: at the top, from here it only falls
+    return true;
+}
+} // namespace
+
 void Object::BuildMovementUpdate(ByteBuffer * data, uint8 updateFlags) const
 {
     *data << uint8(updateFlags);                            // update flags
@@ -429,9 +482,9 @@ void Object::BuildMovementUpdate(ByteBuffer * data, uint8 updateFlags) const
         ASSERT(unit);
         WorldObject const* wobject = (WorldObject*)this;
         MovementInfo m = wobject->m_movementInfo;
-        if (!m.ctime)
+        if (!StampHeadlessAppearance(*unit, m) && !m.ctime)
         {
-            m.stime = WorldTimer::getMSTime() + 1000;
+            m.stime = WorldTimer::getMSTime() + APPEAR_AHEAD_AS_BEFORE;
             m.ChangePosition(wobject->GetPositionX(), wobject->GetPositionY(), wobject->GetPositionZ(), wobject->GetOrientation());
         }
         if (unit->ToCreature())
